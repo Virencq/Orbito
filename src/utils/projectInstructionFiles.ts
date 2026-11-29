@@ -4,8 +4,8 @@ export const PROJECT_INSTRUCTION_FILE_NAMES = ['AGENTS.md', 'CLAUDE.md', 'JCODE.
 export type ProjectInstructionFileName = typeof PROJECT_INSTRUCTION_FILE_NAMES[number]
 
 function joinPath(directory: string, fileName: string): string {
-  const separator = directory.includes('\\\\') ? '\\\\' : '/'
-  return `${directory.replace(/[\\\\\\\\/]+$/, '')}${separator}${fileName}`
+  const separator = directory.includes('\\') ? '\\' : '/'
+  return `${directory.replace(/[\\/]+$/, '')}${separator}${fileName}`
 }
 
 export interface ProjectInstructionFile {
