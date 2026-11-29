@@ -5,6 +5,39 @@ import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from '
 export interface McpToolDef { serverName: string; name: string; description?: string; inputSchema?: unknown; }
 export interface ContextStatus { type: string; [key: string]: unknown; }
 
+interface GlobalInstructionsDocument { path: string; content: string }
+
+const GLOBAL_INSTRUCTIONS_CACHE_TTL_MS = 15_000
+let globalInstructionsCache: { document: GlobalInstructionsDocument; loadedAt: number } | null = null
+let globalInstructionsLoad: Promise<GlobalInstructionsDocument> | null = null
+
+/** Reuse global instructions across rapid prompts; settings saves invalidate the cache. */
+export async function readGlobalInstructions(): Promise<GlobalInstructionsDocument> {
+  if (globalInstructionsCache && Date.now() - globalInstructionsCache.loadedAt < GLOBAL_INSTRUCTIONS_CACHE_TTL_MS) {
+    return globalInstructionsCache.document
+  }
+  if (globalInstructionsLoad) return globalInstructionsLoad
+
+  globalInstructionsLoad = invoke<GlobalInstructionsDocument>('jcode_read_global_instructions')
+    .then((document) => {
+      globalInstructionsCache = { document, loadedAt: Date.now() }
+      return document
+    })
+    .finally(() => { globalInstructionsLoad = null })
+
+  return globalInstructionsLoad
+}
+
+export async function saveGlobalInstructions(content: string): Promise<GlobalInstructionsDocument> {
+  const document = await invoke<GlobalInstructionsDocument>('jcode_save_global_instructions', { content })
+  globalInstructionsCache = { document, loadedAt: Date.now() }
+  return document
+}
+
+export function invalidateGlobalInstructionsCache() {
+  globalInstructionsCache = null
+}
+
 export interface JCodePromptOptions {
   systemPrompt?: string;
   providerID?: string;
@@ -284,7 +317,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   let globalInstructions = ''
   const globalInstructionsStartedAt = startPerformanceTimer()
   try {
-    const document = await invoke<{ path: string; content: string }>('jcode_read_global_instructions')
+    const document = await readGlobalInstructions()
     globalInstructions = document.content.trim()
     recordPerformance('prompt.global-instructions.loaded', {
       durationMs: elapsedPerformanceMs(globalInstructionsStartedAt),
