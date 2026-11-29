@@ -114,8 +114,9 @@ function extractUpdate(event: any, handlers: StreamHandlers) {
       const text = extractText(update);
       if (text) handlers.onText?.('jcode-text', text);
     } else if (kind === 'agent_thought_chunk' || kind.includes('thought') || kind.includes('reason')) {
-      const text = extractText(update);
-      if (text) handlers.onThinking?.(text);
+      // ACP thought chunks are internal model reasoning, not user-facing progress.
+      // Keep them out of the conversation UI; visible activity is represented by tool events.
+      return;
     } else if (kind === 'tool_call') {
       const id = update.toolCallId || update.id || 'tool-' + Date.now();
       const name = update.title || update.name || update.toolName || 'tool';
@@ -330,6 +331,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   }
 
   const promptSections = [
+    'ORBITO COMMUNICATION STYLE — Keep user-facing responses concise and outcome-oriented. Do not narrate private reasoning, repeat plans, or announce every tool operation. Execute straightforward tasks directly. Use brief progress updates only at meaningful milestones, when a decision is needed, or when blocked. Keep tool activity visible through the activity UI. On completion, summarize results, changed files, verification performed, and unresolved issues. Explain errors clearly; never claim unverified success.',
     globalInstructions
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
