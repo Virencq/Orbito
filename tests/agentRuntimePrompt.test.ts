@@ -17,7 +17,7 @@ describe('agent runtime prompt', () => {
     const prompt = assembleAgentRuntimePrompt('## Identity\nYou are S-Loop.', skills)
 
     expect(prompt).toContain('## Identity')
-    expect(prompt).toContain('## Available Skills')
+    expect(prompt).not.toContain('## Available Skills')
     expect(prompt).toContain('## Requested skill: review')
     expect(prompt).toContain('Check correctness before answering.')
     expect(prompt).not.toContain('Available Skills')
