@@ -81,11 +81,11 @@ describe('JCode prompt event lifecycle', () => {
     const images = [{ data: 'ZmFrZQ==', mimeType: 'image/png' }]
     await prompt('acp-session', 'Describe this image', { images })
 
-    expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', {
-      sessionId: 'acp-session',
-      prompt: 'Describe this image',
-      images,
-    })
+    const dispatched = invokeMock.mock.calls.find(([command]) => command === 'jcode_prompt')?.[1]
+    expect(dispatched.sessionId).toBe('acp-session')
+    expect(dispatched.prompt).toContain('ORBITO COMMUNICATION STYLE')
+    expect(dispatched.prompt).toContain('Describe this image')
+    expect(dispatched.images).toEqual(images)
   })
 
   it('resolves with an error when the ACP session closes before completion', async () => {
