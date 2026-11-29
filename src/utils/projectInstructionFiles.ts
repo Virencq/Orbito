@@ -4,8 +4,8 @@ export const PROJECT_INSTRUCTION_FILE_NAMES = ['AGENTS.md', 'CLAUDE.md', 'JCODE.
 export type ProjectInstructionFileName = typeof PROJECT_INSTRUCTION_FILE_NAMES[number]
 
 function joinPath(directory: string, fileName: string): string {
-  const separator = directory.includes('\\') ? '\\' : '/'
-  return `${directory.replace(/[\\\\/]+$/, '')}${separator}${fileName}`
+  const separator = directory.includes('\\\\') ? '\\\\' : '/'
+  return `${directory.replace(/[\\\\\\\\/]+$/, '')}${separator}${fileName}`
 }
 
 export interface ProjectInstructionFile {
@@ -26,9 +26,9 @@ export async function readProjectInstructionFiles(directory: string): Promise<Pr
       files.findIndex((candidate) => candidate.path.toLowerCase() === file.path.toLowerCase()) === index,
     )
 
-  // These are independent optional reads. Run them concurrently instead of
-  // paying four sequential Tauri IPC round-trips on every submitted prompt.
-  const results: (ProjectInstructionFile | null)[] = await Promise.all(uniqueFiles.map(async ({ name, path }): Promise<ProjectInstructionFile | null> => {
+  // The files are independent optional reads. Run them concurrently to avoid
+  // serializing four frontend-to-Rust IPC round trips on each prompt.
+  const results = await Promise.all(uniqueFiles.map(async ({ name, path }): Promise<ProjectInstructionFile | null> => {
     try {
       const content = await invoke<string>('read_text_file', { path })
       const normalizedContent = content.trim()
