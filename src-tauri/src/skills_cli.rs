@@ -215,7 +215,7 @@ pub async fn skills_cli_update() -> Result<String, String> {
     let api_url = get_skills_api_url();
 
     let output = npx_command()
-        .args(["skills", "update", "-y"])
+        .args(["skills", "update", "--global", "--yes"])
         .env("SKILLS_API_URL", &api_url)
         .output()
         .map_err(|e| format!("Failed to run npx skills update: {e}"))?;
