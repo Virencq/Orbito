@@ -52,10 +52,11 @@ describe('JCode prompt event lifecycle', () => {
     await expect(prompt('acp-session', 'hello')).resolves.toMatchObject({ text: '' })
 
     expect(order).toEqual(['listen', 'invoke'])
-    expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', {
-      sessionId: 'acp-session',
-      prompt: 'hello',
-    })
+    const dispatched = invokeMock.mock.calls.find(([command]) => command === 'jcode_prompt')?.[1]
+    expect(dispatched.sessionId).toBe('acp-session')
+    expect(dispatched.prompt).toContain('ORBITO COMMUNICATION STYLE')
+    expect(dispatched.prompt).toContain('Keep user-facing responses concise and outcome-oriented')
+    expect(dispatched.prompt).toContain('hello')
     expect(unlistenMock).toHaveBeenCalledTimes(1)
   })
 
@@ -110,5 +111,46 @@ describe('JCode prompt event lifecycle', () => {
       error: 'JCode ACP session closed before the prompt completed.',
     })
     expect(unlistenMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('JCode stream visibility', () => {
+  beforeEach(() => {
+    listenMock.mockReset()
+    invokeMock.mockReset()
+    unlistenMock.mockReset()
+  })
+
+  it('does not expose internal thought chunks but keeps assistant text and tool activity', async () => {
+    let handler: ((event: any) => void) | undefined
+    listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {
+      handler = callback
+      return unlistenMock
+    })
+
+    const { subscribeStream } = await import('../src/utils/jcodeClient')
+    const onText = vi.fn()
+    const onThinking = vi.fn()
+    const onToolCall = vi.fn()
+
+    await subscribeStream('acp-session', { onText, onThinking, onToolCall })
+
+    handler?.({ payload: { sessionId: 'acp-session', event: {
+      method: 'session/update',
+      params: { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Let me think through this step by step.' } } },
+    } } })
+    handler?.({ payload: { sessionId: 'acp-session', event: {
+      method: 'session/update',
+      params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'I found the issue.' } } },
+    } } })
+    handler?.({ payload: { sessionId: 'acp-session', event: {
+      method: 'session/update',
+      params: { update: { sessionUpdate: 'tool_call', toolCallId: 'tool-1', title: 'Read file', rawInput: {} } },
+    } } })
+
+    expect(onThinking).not.toHaveBeenCalled()
+    expect(onText).toHaveBeenCalledWith('jcode-text', 'I found the issue.')
+    expect(onToolCall).toHaveBeenCalledWith('tool-1', 'Read file', {})
   })
 })
