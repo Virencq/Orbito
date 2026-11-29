@@ -44,7 +44,7 @@ describe('task agent runtime snapshot', () => {
     expect(snapshot.agentName).toBe('Reviewer')
     expect(snapshot.agentSystemPrompt).toContain('Be candid and calm.')
     expect(snapshot.agentSkillsBlock).toContain('## Requested skill: review')
-    expect(snapshot.agentSkillsBlock).toContain('C:\\skills\\review\\SKILL.md')
+    expect(snapshot.agentSkillsBlock).not.toContain('C:\\skills\\review\\SKILL.md')
     
     expect(snapshot.agentSkillsBlock).not.toContain('unused')
     expect(snapshot.permissionRules).toEqual({ read: 'allow', edit: 'deny' })
