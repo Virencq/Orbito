@@ -1,101 +1,81 @@
-# Cowork Desktop Development Instructions
+# Orbito Desktop Development Instructions
 
-## Project
+## Product direction
 
-Build a Windows-first desktop AI workspace built as a native desktop application and powered by the installed JCode CLI through JCode ACP.
+Build Orbito as an independent AI workspace and agent operating system. Do not make Orbito dependent on Paperclip or fork Paperclip. Use proven concepts where useful, but implement Orbito's own runtime, orchestration, governance and UI.
 
-## Non-negotiable runtime
+Orbito is a cross-platform Tauri 2 desktop application with a React/TypeScript UI and Rust core. Keep the architecture compatible with Windows, Linux and macOS. The application must remain usable as a web app where the existing architecture supports it; native-only capabilities must be isolated behind adapters.
 
-- Use the installed JCode CLI.
-- Use `jcode acp` for agent communication.
-- Do not bundle a separate JCode runtime unless explicitly required later.
-- Do not use Pi as the agent runtime.
-- Do not use OpenCode.
-- Do not use Electron.
-- Use Tauri 2.
+## Runtime principles
 
-## Architecture
+- JCode CLI through ACP is a coding-agent adapter, not the universal chat runtime.
+- Ordinary conversation must use a direct, streaming model-provider adapter and must not launch JCode.
+- Complex coding requests may use JCode ACP or another configured coding adapter.
+- Autonomous work and multi-agent delegation must be handled by Orbito's native orchestrator and agent runtime.
+- Keep provider, model and runtime selection behind provider-neutral interfaces.
+- Never require users to install JCode just to use ordinary chat.
+- Do not remove JCode support; preserve it as an optional coding execution engine.
+- Do not use Pi, OpenCode or Electron as mandatory runtime foundations.
+
+## Target architecture
 
 React/TypeScript UI
--> Tauri IPC
--> Rust agent/runtime layer
--> JCode ACP
--> installed JCode CLI
+-> request classification and routing
+-> provider-neutral runtime interfaces
+-> direct chat provider / coding adapter / native Orbito agent orchestrator
+-> normalized streaming events
+-> UI and persistent task/session state
 
-Keep the frontend independent from ACP wire details.
+Rust/Tauri owns native process management, secure credential access, permissions, filesystem access and platform-specific operations. Frontend code must not depend on ACP wire details or provider-specific streaming formats.
 
-Normalize agent events before they reach React.
+## Fast-chat requirements
+
+- Direct provider streaming with first-token display as soon as data arrives.
+- Reuse HTTP clients and connections.
+- Keep credentials in the OS-backed credential store; never put API keys in frontend local storage or logs.
+- Support configurable OpenAI-compatible endpoints and provider-specific adapters.
+- Keep chat history/context bounded and configurable; do not resend unrelated project or agent data.
+- Cancel requests cleanly and distinguish provider errors from transport errors.
+- Do not create a JCode process or ACP session for ordinary chat.
+- Preserve conversation persistence and existing message rendering.
+
+## Coding-agent requirements
+
+- Keep JCode ACP support modular and optional.
+- Preserve session lifecycle, streaming, tool activity, permission requests, cancellation and error recovery.
+- Coding mode and explicit agent execution may invoke JCode.
+- Do not silently route ordinary chat to a coding runtime.
+
+## Native agent operating system
+
+Build toward:
+- agent profiles, roles and organization hierarchy
+- task assignment, delegation and dependency tracking
+- background workers and scheduled heartbeats
+- per-agent memory and shared approved knowledge
+- agent teaching, skills and evaluations
+- tool/MCP access scoped by permissions
+- budgets, approvals and audit history
+- pluggable model and execution adapters
 
 ## UI
 
-Use three real application regions:
-
+Keep the three-region workspace:
 1. Resizable left navigation sidebar.
-2. Central task workspace.
+2. Central task and conversation workspace.
 3. Resizable right contextual sidebar.
 
-Both sidebars must support:
-
-- drag resizing
-- minimum and maximum widths
-- collapse/expand
-- persisted width/state
-
-The visual direction is a polished Cowork-style interface:
-
-- warm neutral surfaces
-- charcoal typography
-- warm orange accent
-- rounded cards
-- subtle borders
-- restrained shadows
-- generous spacing
-
-Use original code and assets. Do not copy proprietary Claude/Anthropic source or assets.
+Use the existing visual identity and preserve working projects, MCP, Skills, permissions, filesystem/workspaces, scheduling, task/session persistence, artifacts, settings and tests.
 
 ## English only
 
-The application is English-only.
+The application is English-only. Do not add Chinese UI strings, locale files, navigation labels, onboarding or documentation.
 
-Never add Chinese UI strings, Chinese locale files, Chinese navigation labels, Chinese onboarding or Chinese documentation.
-
-## Existing application capabilities
-
-Preserve functionality independent of the agent runtime, especially:
-
-- MCP
-- Skills
-- permissions
-- filesystem/workspaces
-- scheduling
-- projects
-- task/session persistence
-- artifact handling
-- settings
-- existing testing infrastructure
-
-Replace Pi-specific runtime code with a provider-neutral JCode runtime.
-
-## JCode ACP
-
-The first real milestone is:
-
-User prompt
--> UI
--> Tauri IPC
--> Rust
--> `jcode acp`
--> streamed ACP events
--> Rust normalization
--> UI
-
-Support the ACP lifecycle required by JCode, including initialization, session creation/resume, prompting, cancellation, configuration/model changes, tool activity, permissions and errors.
-
-## Quality
+## Quality and safety
 
 - Do not create mock agent behavior.
 - Do not claim a feature works without testing it.
-- Keep changes modular.
-- Prefer small commits.
-- Run TypeScript/Rust/build checks after major changes.
-- Preserve existing working functionality unless it conflicts with JCode.
+- Keep changes modular and backwards-compatible with existing local data.
+- Never commit API keys, tokens, credential files or private chat exports.
+- Add tests for routing decisions, provider parsing, streaming completion, cancellation and failure paths.
+- Run TypeScript, Rust and build checks after major changes.
