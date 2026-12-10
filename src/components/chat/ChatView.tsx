@@ -326,6 +326,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         allowedSseMcpToolNames: activeAgent ? allowedSseMcpToolNames : undefined,
         permissionMode: activeAgent?.permissionMode,
         permissionRules: activeAgent?.permissionRules,
+        executionMode: activeProject?.swarmMode ?? 'automatic',
         images,
       }
 

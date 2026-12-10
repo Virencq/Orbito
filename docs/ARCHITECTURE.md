@@ -1,112 +1,107 @@
-# Cowork Desktop Architecture
+# Orbito Architecture
 
-## Objective
+## Product objective
 
-Cowork Desktop is a Windows-first Tauri 2 desktop agent built as a native Cowork desktop application and powered by the existing installed JCode CLI through JCode ACP.
+Orbito is an independent AI workspace and agent operating system. It must not depend on any external project-management runtime. JCode is an optional coding execution backend; ordinary chat and cross-domain project coordination remain Orbito responsibilities.
 
-The UI is English-only.
+The application uses Tauri 2, Rust and React/TypeScript. Keep native capabilities behind adapters so the product remains portable across Windows, Linux and macOS and can retain a web deployment where supported.
 
-## Runtime
+## Runtime topology
 
-React UI -> Tauri IPC -> Rust agent adapter -> JCode ACP -> installed JCode CLI/runtime
+```text
+React UI
+  -> Request Router
+      -> Direct Chat Runtime (streaming provider API)
+      -> Coding Runtime Adapter (JCode ACP and future adapters)
+      -> Native Orbito Agent Orchestrator
+          -> Project Planner / Automatic Assignment
+          -> Agent Registry / Eligibility and Capability Matching
+          -> Task Queue / Dependency Engine / Fair Dispatch
+          -> Agent Runtime Workers / Leases / Recovery
+          -> Scheduler / Heartbeats
+          -> Memory / Knowledge
+          -> Skills / Teaching
+          -> Tools / MCP
+          -> Permissions / Approvals / Budgets
+  -> Normalized event stream
+  -> UI + persistent sessions, projects, tasks and artifacts
+```
 
-Pi is not used as the agent runtime.
-OpenCode is not used as the agent runtime.
-Electron is not used.
+## Three execution paths
 
-## Core application components
+### 1. Direct chat
 
-The application maintains its own product identity and uses reusable native desktop infrastructure:
+Use a direct provider API for ordinary conversation, explanation, summarization and lightweight drafting. It must stream output directly into the chat UI and must not spawn JCode or create an ACP process. Provider adapters should support OpenAI-compatible APIs and provider-specific implementations where needed.
 
-- Tauri 2 desktop shell
-- React/TypeScript application structure
-- MCP manager
-- Skills management
-- credential storage
-- application configuration
-- filesystem/workspace handling
-- task/session state
-- scheduling/background infrastructure where compatible
-- existing tests and build configuration
+The Rust backend owns HTTP transport and secret access. Reuse HTTP clients, avoid repeated connection setup, support cancellation and normalize provider chunks into a common event model. Keep context bounded and include only relevant conversation/project context.
 
-## Components to replace
+### 2. Coding execution
 
-Replace the Pi-specific runtime layer:
+JCode CLI through ACP remains available as an optional coding adapter for repository edits, terminal work, debugging and other tasks that require an agent operating on a code workspace. Its ACP protocol stays isolated in the adapter. Other coding engines may be added through the same interface.
 
-- src-tauri/src/pi_server.rs
-- src-tauri/pi-server/
-- Pi-specific frontend API/types and event handling
-- Pi-specific package dependencies
+### 3. Native Orbito orchestration
 
-The replacement is a provider-neutral agent layer:
+Orbito owns multi-agent coordination. The orchestrator decomposes project objectives into tasks, selects agents and execution adapters, tracks dependencies, supervises workers, collects results and requests human approval for privileged actions. It supports background execution and scheduled heartbeats.
 
-- src-tauri/src/agent/
-- JCode ACP transport
-- JCode session manager
-- normalized agent events
-- permission bridge
-- model/config bridge
+**Default project assignment mode: automatic.** New projects use `assignment_mode = "automatic"`. The planner analyzes objectives, constraints, deliverables and acceptance criteria, creates a minimal dependency-aware task graph, and automatically assigns ready tasks to qualified agents. Users can override individual assignments, pin/exclude agents, or switch a project to manual or approval-before-assignment mode.
 
-## JCode requirement
+Assignment follows a two-stage policy:
+1. **Hard eligibility filter:** enabled/ready lifecycle, same project/organization scope, valid reporting chain, required skills, tools, runtime support, permissions, capacity and budget.
+2. **Candidate ranking:** capability fit, relevant project knowledge, availability, current workload, deadline fit and estimated cost.
 
-Use the JCode CLI already installed on the user's Windows system.
+Each task has one accountable owner unless an explicit collaboration contract requires multiple agents. Assignment decisions include a rationale and planner revision. Persist assignment changes and dispatch through a durable, idempotent outbox. Workers claim tasks with atomic leases; assignment revisions prevent stale workers from committing after reassignment.
 
-The application should locate JCode rather than bundle a second copy by default.
+The queue must respect dependencies, per-agent concurrency, task priority and age. Aging and reserved recovery capacity prevent starvation. Reassignment invalidates stale queued work safely, preserves history and wakes the new owner. Worker heartbeats and lease expiry support bounded retries and crash recovery.
 
-The ACP process should be long-lived for an active session and should support:
+Automatic assignment is not automatic authorization. Tool permissions, budgets, filesystem scopes and human approval gates remain enforced for every task. If no qualified agent exists, the planner reports the capability gap rather than inventing an assignment. Ambiguous requirements, budget conflicts and sensitive actions are escalated.
 
-- initialize
-- session/new
-- session/load
-- session/resume
-- session/prompt
-- session/cancel
-- session/close
-- model/configuration changes
-- reasoning effort changes where supported
-- streaming events
-- tool calls
-- permission requests
-- errors
+See [Native Runtime Roadmap](NATIVE_RUNTIME_ROADMAP.md) for implementation milestones and project orchestration behavior.
 
-## UI architecture
+## Provider-neutral contracts
 
-Use a three-region desktop layout:
+Define stable interfaces for:
+- chat: stream, cancel, list/configure models
+- coding: create/resume session, prompt, cancel, permission response, close
+- orchestration: plan project, create/update task graph, evaluate agent eligibility, assign/reassign, claim/renew/release lease, dispatch wakeup, await dependencies, report result
+- events: text delta, reasoning/status, tool start/result, assignment created/changed, worker state, approval required, completion, failure
 
-- resizable left navigation sidebar
-- central task workspace
-- resizable right contextual sidebar
+Frontend components consume normalized events and never parse ACP or provider-specific wire messages.
 
-Panel widths must persist across restarts.
+## Credentials and security
 
-## English-only policy
+- Store provider credentials using the existing OS-backed credential storage facilities.
+- Do not store secrets in browser localStorage, SQLite plaintext, source files or logs.
+- Scope MCP tools, filesystem access and execution permissions to the active agent/task.
+- Require approval for sensitive actions according to policy.
+- Record auditable execution events without recording secrets.
 
-All application UI text must be English.
+## Native agent platform capabilities
 
-Do not ship Chinese translations, Chinese labels, Chinese menu items, Chinese onboarding, or Chinese documentation as application resources.
+- Organization chart and agent roles
+- Agent creation, enable/disable and runtime selection
+- Project planner and automatic agent assignment by default
+- Eligibility checks, capability matching and workload-aware ranking
+- User overrides, project-level pin/exclude and manual assignment modes
+- Task queue, dependency graph, concurrency limits and fair dispatch
+- Durable assignment events, atomic leases, heartbeats and crash recovery
+- Agent-specific memory and controlled shared knowledge
+- Agent teaching studio for instructions, files, skills and evaluations
+- Model/provider selection per agent
+- Budgets, quotas, approval gates and audit trail
+- MCP and other tool integrations with least-privilege access
 
-Do not add a Chinese locale.
+## Existing application systems
 
-Developer comments and source identifiers should also use English.
+Preserve and integrate existing Tauri shell, React UI, MCP manager, Skills, credential storage, filesystem/workspaces, projects, session/task persistence, scheduling, artifacts, settings, voice and tests. Do not replace working subsystems merely to match another product.
 
-Third-party packages may contain their own documentation or metadata; do not modify third-party source merely because it contains another language.
+## Migration strategy
 
-## Design direction
+Implement in small, testable stages. Keep the current JCode ACP path working while the direct chat runtime is introduced. Switch ordinary chat only after provider configuration, secret storage, streaming, cancellation, persistence and error handling are tested. Then implement native orchestration incrementally, with automatic project-level assignment as the default.
 
-Use an original implementation with the same broad visual language requested by the project:
+## Non-goals
 
-- warm neutral background
-- charcoal text
-- warm orange accent
-- rounded surfaces
-- subtle borders
-- restrained shadows
-- generous spacing
-- polished typography
-- minimal visual noise
-
-Do not copy proprietary Claude/Anthropic source code or assets.
-
-## Target
-
-The result should feel like a polished Cowork desktop agent, using JCode as the actual agent engine.
+- Any external project-management runtime as a required service or embedded dependency
+- Forking or embedding another agent-management application
+- JCode as the universal chat engine
+- Mandatory Pi, OpenCode or Electron runtime
+- Sending every user message through a coding agent

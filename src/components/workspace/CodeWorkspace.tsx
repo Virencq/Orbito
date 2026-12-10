@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FolderOpen, FileCode2, X, Files, GitBranch, ArrowUpRight } from 'lucide-react'
+import { FolderOpen, FileCode2, X, Files, GitBranch, ArrowUpRight, Users } from 'lucide-react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { FilePreviewPanel } from '../preview/FilePreviewPanel'
 import { FileTree } from './FileTree'
@@ -75,6 +75,22 @@ export function CodeWorkspace() {
         </div>
 
         <div className="ml-auto flex items-center gap-1.5">
+          {activeCodeProject && (
+            <label className="mr-1 flex items-center gap-1.5 text-[11px] text-[#756b62]">
+              <Users size={13}/>
+              <span>Swarm</span>
+              <select
+                aria-label="Project swarm mode"
+                value={activeCodeProject.swarmMode ?? 'automatic'}
+                onChange={(event) => useWorkspaceStore.getState().updateCodeProject(activeCodeProject.id, { swarmMode: event.target.value as 'automatic' | 'swarm' })}
+                className="h-8 rounded-md border border-[#e2ddd7] bg-white px-2 text-[11px] text-[#403a34]"
+                title="Choose how JCode uses its built-in swarm"
+              >
+                <option value="automatic">Automatic</option>
+                <option value="swarm">Always on</option>
+              </select>
+            </label>
+          )}
           <button
             onClick={() => setShowFiles((open) => !open)}
             disabled={!workspaceDir}
