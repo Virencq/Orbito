@@ -4,6 +4,7 @@ import { nextScheduledRunAt } from '../types/task'
 import type { KiloMessage } from '../types'
 import * as JCode from '../utils/jcodeClient'
 import { useAppStore } from './appStore'
+import { readProjectInstructionFiles } from '../utils/projectInstructionFiles'
 
 const STORAGE_KEY = 'cowork-scheduled-tasks-v1'
 const OUTPUT_KEY = 'cowork-scheduled-task-outputs-v1'
@@ -95,10 +96,11 @@ function nextRun(task: ScheduledTask, from = Date.now()) {
   return nextScheduledRunAt(task.schedule, from)
 }
 
-function runtimePrompt(task: ScheduledTask, context: string[] = []) {
+function runtimePrompt(task: ScheduledTask, context: string[] = [], projectInstructions: string[] = []) {
   return [
     task.agentRuntime?.agentSystemPrompt,
     task.agentRuntime?.agentSkillsBlock,
+    projectInstructions.length ? '## Project instruction files\\n' + projectInstructions.join('\\n\\n') : '',
     task.runUntilComplete ? [
       '## Persistent project execution contract',
       'Continue working on this project goal across repeated execution cycles until its acceptance criteria are genuinely satisfied.',
@@ -114,6 +116,8 @@ function runtimePrompt(task: ScheduledTask, context: string[] = []) {
 }
 
 async function executeTask(task: ScheduledTask, context: string[] = []): Promise<string> {
+  const instructionFiles = task.workspaceDir ? await readProjectInstructionFiles(task.workspaceDir) : []
+  const projectInstructions = instructionFiles.map((file) => '### ' + file.name + '\\n' + file.content)
   const session = await JCode.createSession(task.workspaceDir)
   let output = ''
   const unsubscribe = await JCode.subscribeStream(session.id, {
@@ -121,7 +125,7 @@ async function executeTask(task: ScheduledTask, context: string[] = []): Promise
   })
 
   try {
-    const result = await JCode.prompt(session.id, runtimePrompt(task, context), {
+    const result = await JCode.prompt(session.id, runtimePrompt(task, context, projectInstructions), {
       workspaceDir: task.workspaceDir,
       workspaceRoots: task.agentRuntime?.workspaceRoots,
       permissionMode: task.agentRuntime?.permissionMode,
