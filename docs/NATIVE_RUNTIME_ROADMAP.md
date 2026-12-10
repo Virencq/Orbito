@@ -1,6 +1,6 @@
 # Native Runtime and Fast Chat Roadmap
 
-Status: architecture approved; implementation not yet complete.
+Status: architecture approved; first native workforce UI slice committed; runtime migration and orchestration remain incomplete.
 
 ## Current baseline (verified from repository)
 
@@ -9,6 +9,15 @@ Status: architecture approved; implementation not yet complete.
 - Rust registers JCode ACP commands as the primary chat execution path.
 - Existing project, agent profile, skill, MCP, task, scheduler, persistence and performance diagnostic systems should be retained.
 - JCode ACP has useful streaming, cancellation and permission handling that should remain available for coding work.
+
+## Implementation progress — 10 December 2026
+
+- Added an AI Workforce entry to the existing Cowork navigation.
+- Added a Workforce dashboard backed by the existing agent and scheduled-task stores.
+- Added agent creation from the dashboard while preserving existing agent profiles and data.
+- Added roster selection, task status summaries and a handoff to the existing task manager.
+- The dashboard explicitly labels the native multi-agent runtime as pending; it does not claim that delegation, independent workers or provider-neutral execution are already live.
+- No runtime execution path was changed in this UI slice. Ordinary chat still uses JCode ACP and scheduled tasks still execute through the existing JCode-based task runner.
 
 ## Target behavior
 
