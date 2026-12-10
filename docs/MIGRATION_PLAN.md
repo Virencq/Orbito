@@ -49,24 +49,36 @@ Do not remove existing JCode features or require JCode for ordinary chat.
 
 Acceptance: existing coding workflows continue to pass their tests independently of direct chat.
 
-## Phase 5 — Native Orbito agent orchestrator
+## Phase 5 — Native Orbito project orchestrator
 
-Build Orbito-owned orchestration:
+**Default for new projects: `assignment_mode = "automatic"`.** Manual and approval-before-assignment are user-selected overrides.
+
+Implement:
 - agent registry, roles and organization chart
-- task queue with atomic claims, leases and recovery
-- assignment, delegation, dependencies and result handoff
-- background workers and scheduled heartbeats
+- hard eligibility gates for lifecycle, project/org scope, org-chain integrity, skills, tools, runtime, permissions and capacity
+- project planning that creates a minimal dependency-aware task graph with acceptance criteria
+- deterministic, explainable ranking by capability fit, project context, availability, workload, deadline and cost
+- automatic assignment to one accountable agent per task by default
+- durable, idempotent assignment events and worker wakeups
+- atomic task claims, leases, assignment revisions and safe reassignment
+- per-agent concurrency limits, priority/age fairness and recovery capacity
+- background workers, heartbeats, bounded retries and crash recovery
 - per-agent memory and controlled shared knowledge
 - agent teaching studio: instructions, files, skills and evaluations
 - model/provider/runtime selection per agent
 - budgets, quotas, approval gates and audit history
 - least-privilege MCP and tool access
+- project UI for team visibility, assignment rationale, pin/exclude, overrides and mode changes
 
-Acceptance: multiple agents can execute independent tasks, coordinate dependencies, report outcomes and recover from worker interruption.
+Automatic assignment must never bypass authorization. If no eligible agent exists, show the capability gap; do not fabricate a team or claim an assignment succeeded. Reassignment must preserve task history and prevent a stale worker from committing after ownership changes.
+
+Acceptance: multiple agents can execute independent tasks, coordinate dependencies, report outcomes and recover from worker interruption. Tests cover eligibility, deterministic matching, idempotency, fairness, lease recovery, reassignment races and permission boundaries.
+
+Reference the [Paperclip extraction](PAPERCLIP_ORCHESTRATION_EXTRACTION.md) for the upstream concepts translated into Orbito-native behavior. Do not copy Paperclip's runtime, database schema or server.
 
 ## Phase 6 — Unified UI
 
-Expose Chat, Coding and Agent Tasks through one workspace. Show the selected execution mode, live streaming, tool activity, approvals, task status and final artifacts. Allow manual mode override without exposing protocol-specific implementation details.
+Expose Chat, Coding and Agent Tasks through one workspace. Show the selected execution mode, live streaming, tool activity, approvals, task status, automatic project team and final artifacts. Allow manual mode override without exposing protocol-specific implementation details.
 
 ## Phase 7 — Validation and release
 
@@ -77,10 +89,12 @@ Validate Windows, Linux and macOS where supported:
 - context limits and persistence
 - ordinary chat never starts JCode
 - coding mode ACP startup, prompt, streaming, permissions, resume and cancellation
-- agent task assignment, concurrency, dependencies and crash recovery
+- agent eligibility and automatic project assignment
+- task concurrency, dependencies, fairness, leases and crash recovery
+- reassignment race and stale-worker protection
 - MCP, Skills, scheduler, projects, voice, artifacts and existing data migration
 - TypeScript, Rust, unit, integration and packaged build checks
 
 ## Definition of done
 
-Orbito is not considered migrated until ordinary chat runs directly through a provider without JCode, coding remains available through the adapter, and native orchestration can reliably coordinate multiple agents. Architecture documents alone do not satisfy these acceptance criteria.
+Orbito is not considered migrated until ordinary chat runs directly through a provider without JCode, coding remains available through the adapter, and native orchestration can reliably plan projects and automatically coordinate multiple agents by default.
