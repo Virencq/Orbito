@@ -16,6 +16,7 @@ Status: architecture approved; first native workforce UI slice committed; runtim
 - Added a Workforce dashboard backed by the existing agent and scheduled-task stores.
 - Added agent creation from the dashboard while preserving existing agent profiles and data.
 - Added roster selection, task status summaries and a handoff to the existing task manager.
+- Added an agent Teaching Studio for operating rules and identity, plus candidate knowledge notes with explicit approve/reject review.
 - The dashboard explicitly labels the native multi-agent runtime as pending; it does not claim that delegation, independent workers or provider-neutral execution are already live.
 - No runtime execution path was changed in this UI slice. Ordinary chat still uses JCode ACP and scheduled tasks still execute through the existing JCode-based task runner.
 
