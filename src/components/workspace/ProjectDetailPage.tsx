@@ -227,6 +227,7 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
       </section>
 
       <aside className="hidden w-[352px] shrink-0 overflow-y-auto border-l border-[#33332f] bg-[#1c1c1a] lg:block">
+        <SwarmActivityPanel tasks={projectTasks.filter((task) => task.runUntilComplete)} />
         <div className="border-b border-[#33332f] px-5 py-4">
           <div className="flex items-center justify-between">
             <h2 className="text-[13px] font-semibold text-[#e9e7e2]">Instructions</h2>
