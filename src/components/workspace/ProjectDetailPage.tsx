@@ -19,6 +19,7 @@ interface ProjectDetailPageProps {
 
 export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession, onOpenScheduled }: ProjectDetailPageProps) {
   const [prompt, setPrompt] = useState('')
+  const [projectRunResponse, setProjectRunResponse] = useState('')
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const [skillPickerStyle, setSkillPickerStyle] = useState<CSSProperties>({})
   const [activeSkillSuggestion, setActiveSkillSuggestion] = useState(0)
@@ -71,6 +72,7 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
   const tasks = useTaskStore((s) => s.tasks)
   const startProjectRun = useTaskStore((s) => s.startProjectRun)
   const toggleTask = useTaskStore((s) => s.toggleTask)
+  const respondToProjectRun = useTaskStore((s) => s.respondToProjectRun)
   useEffect(() => setActiveSkillSuggestion(0), [slashQuery])
   useEffect(() => {
     if (!showSlashSuggestions) return
@@ -252,7 +254,7 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
 
         <div className="px-5 py-4">
           <div className="flex items-center justify-between"><h2 className="text-[13px] font-semibold text-[#e9e7e2]">Scheduled</h2><button onClick={onOpenScheduled} className="rounded-md p-1 text-[#b8b5ae] hover:bg-[#2d2d29]" title="Manage scheduled tasks"><Plus size={15}/></button></div>
-          {projectTasks.filter((task) => task.runUntilComplete).slice(0, 5).map((task) => <div key={task.id} className="mt-3 flex items-center gap-2 text-[12px]"><span className="min-w-0 flex-1"><span className="block truncate text-[#e9e7e2]">{task.name}</span><span className="block text-[11px] text-[#96938b]">{task.lastStatus === 'running' ? 'Working' : task.lastStatus === 'pending' ? 'Queued to continue' : task.lastStatus === 'completed' ? 'Completed' : task.lastStatus === 'waiting_for_approval' ? 'Needs your input' : task.lastStatus} · {task.continuationAttempts || 0} cycles</span>{task.lastProgress && <span className="block truncate text-[10px] text-[#89877f]">{task.lastProgress}</span>}</span>{task.lastStatus !== 'completed' && <button onClick={() => void toggleTask(task.id)} className="shrink-0 rounded-md border border-[#454540] px-2 py-1 text-[10px] text-[#d8d5ce] hover:bg-[#30302c]">{task.enabled ? 'Pause' : 'Resume'}</button>}</div>)}
+          {projectTasks.filter((task) => task.runUntilComplete).slice(0, 5).map((task) => <div key={task.id} className="mt-3 rounded-lg border border-[#33332f] p-3 text-[12px]"><div className="flex items-center gap-2"><span className="min-w-0 flex-1"><span className="block truncate text-[#e9e7e2]">{task.name}</span><span className="block text-[11px] text-[#96938b]">{task.lastStatus === 'running' ? 'Working' : task.lastStatus === 'pending' ? 'Queued to continue' : task.lastStatus === 'completed' ? 'Completed' : task.lastStatus === 'waiting_for_approval' ? 'Needs your input' : task.lastStatus} · {task.continuationAttempts || 0} cycles</span></span>{task.lastStatus !== 'completed' && task.lastStatus !== 'waiting_for_approval' && <button onClick={() => void toggleTask(task.id)} className="shrink-0 rounded-md border border-[#454540] px-2 py-1 text-[10px] text-[#d8d5ce] hover:bg-[#30302c]">{task.enabled ? 'Pause' : 'Resume'}</button>}</div>{task.lastProgress && <span className="mt-1 block text-[10px] text-[#89877f]">{task.lastProgress}</span>}{task.lastStatus === 'waiting_for_approval' && <div className="mt-2 flex gap-2"><input value={projectRunResponse} onChange={(event) => setProjectRunResponse(event.target.value)} placeholder="Answer the agent's question..." className="min-w-0 flex-1 rounded-md border border-[#454540] bg-[#242422] px-2 py-1.5 text-[11px] text-[#e9e7e2]"/><button disabled={!projectRunResponse.trim()} onClick={() => { void respondToProjectRun(task.id, projectRunResponse); setProjectRunResponse('') }} className="rounded-md bg-[#393934] px-2 py-1.5 text-[10px] text-white disabled:opacity-40">Send</button></div>}</div>)}
           {projectTasks.length ? projectTasks.filter((task) => !task.runUntilComplete).slice(0, 5).map((task) => <button key={task.id} onClick={onOpenScheduled} className="mt-3 flex w-full items-start gap-2 text-left"><Clock3 size={13} className="mt-0.5 shrink-0 text-[#96938b]"/><span className="min-w-0 flex-1"><span className="block truncate text-[12px] text-[#e9e7e2]">{task.name}</span><span className="block text-[11px] text-[#96938b]">{task.enabled ? 'Active' : 'Paused'}</span></span></button>) : <p className="mt-2 text-[12px] leading-5 text-[#89877f]">No scheduled tasks linked to this project.</p>}
         </div>
       </aside>
