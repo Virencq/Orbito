@@ -24,6 +24,7 @@ type CreateTaskInput = {
   projectId?: string
   runUntilComplete?: boolean
   acceptanceCriteria?: string
+  swarmMode?: 'automatic' | 'swarm'
 }
 
 type TaskOutput = {
@@ -124,6 +125,7 @@ async function executeTask(task: ScheduledTask, context: string[] = []): Promise
       workspaceRoots: task.agentRuntime?.workspaceRoots,
       permissionMode: task.agentRuntime?.permissionMode,
       permissionRules: task.agentRuntime?.permissionRules,
+      executionMode: task.swarmMode ?? 'automatic',
     })
     if (result.error) throw new Error(result.error)
     return output || result.text || ''
@@ -228,7 +230,7 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         prompt: data.goal.trim(),
         schedule: { kind: 'once', runAt: new Date(now).toISOString(), display: 'Project run until complete' },
         skills: [], projectId: data.projectId, runUntilComplete: true,
-        acceptanceCriteria: data.acceptanceCriteria?.trim(), continuationAttempts: 0, maxContinuationAttempts: 100,
+        acceptanceCriteria: data.acceptanceCriteria?.trim(), swarmMode: data.swarmMode ?? 'automatic', continuationAttempts: 0, maxContinuationAttempts: 100,
         workspaceDir: data.workspaceDir, deliver: 'chat', enabled: true, nextRunAt: now,
         lastRunAt: null, lastStartedAt: null, lastFinishedAt: null, lastStatus: 'pending', createdAt: now,
       }
@@ -291,6 +293,7 @@ export const useTaskStore = create<TaskState>()((set, get) => {
             const exhausted = attempts >= maxAttempts && state !== 'COMPLETE' && state !== 'BLOCKED'
             const delayMs = Math.min(5 * 60_000, 15_000 * Math.pow(2, Math.min(attempts - 1, 5)))
             const note = content.match(/ORBITO_PROJECT_PROGRESS:\s*(.+)/i)?.[1]?.trim()
+            if (!task.enabled) return { ...task, lastStatus: 'cancelled' as const, lastFinishedAt: finished, nextRunAt: null, enabled: false, lastProgress: 'Project run paused by user.' }
             if (state === 'COMPLETE') return { ...task, continuationAttempts: attempts, lastStatus: 'completed' as const, lastFinishedAt: finished, lastRunId: 'run-' + finished, nextRunAt: null, enabled: false, lastProgress: note || 'Acceptance criteria reported complete; see final output.' }
             if (state === 'BLOCKED') return { ...task, continuationAttempts: attempts, lastStatus: 'waiting_for_approval' as const, lastFinishedAt: finished, lastRunId: 'run-' + finished, nextRunAt: null, enabled: false, lastProgress: note || 'Waiting for user input or approval.' }
             if (exhausted) return { ...task, continuationAttempts: attempts, lastStatus: 'failed' as const, lastFinishedAt: finished, nextRunAt: null, enabled: false, lastError: 'Paused after ' + maxAttempts + ' continuation cycles. Resume the project run to continue.', lastProgress: note || 'Continuation limit reached.' }
