@@ -141,7 +141,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     pending.set(partId, (pending.get(partId) || '') + delta)
 
     if (!streamFlushTimersRef.current.has(sid)) {
-      streamFlushTimersRef.current.set(sid, setTimeout(() => flushPendingText(sid), 40))
+      streamFlushTimersRef.current.set(sid, setTimeout(() => flushPendingText(sid), 16))
     }
   }, [flushPendingText])
   const firstOutputLoggedRef = useRef(false)
@@ -156,7 +156,11 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           recordPerformance('prompt.first-text-chunk', { timeToFirstOutputMs: elapsedPerformanceMs(promptStartedAtRef.current), mode: workspaceMode })
         }
         if (useAppStore.getState().streamingMessage[sid]) {
+          const isFirstChunk = !firstVisibleOutputLoggedRef.current
           queueTextDelta(sid, partPid, delta)
+          // Commit the first visible chunk immediately; batch only subsequent
+          // deltas to keep the UI responsive without rerendering per token.
+          if (isFirstChunk) flushPendingText(sid)
         }
       },
       onThinking: (delta) => {
