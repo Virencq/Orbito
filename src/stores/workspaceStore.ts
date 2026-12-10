@@ -22,6 +22,8 @@ export interface CodeProject {
   path: string
   sessionId?: string
   instructions?: string
+  /** automatic lets JCode decide; swarm forces its built-in swarm mode. */
+  swarmMode?: ProjectSwarmMode
   createdAt: number
   updatedAt: number
 }
