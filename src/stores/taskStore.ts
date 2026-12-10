@@ -46,6 +46,7 @@ interface TaskState {
   triggerRun: (id: string) => Promise<void>
   fetchOutput: (id: string) => Promise<TaskOutput[]>
   startProjectRun: (data: { projectId: string; name: string; goal: string; acceptanceCriteria?: string; workspaceDir?: string; swarmMode?: 'automatic' | 'swarm' }) => Promise<ScheduledTask>
+  respondToProjectRun: (id: string, response: string) => Promise<void>
 }
 
 function loadTasks(): ScheduledTask[] {
@@ -230,13 +231,21 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         prompt: data.goal.trim(),
         schedule: { kind: 'once', runAt: new Date(now).toISOString(), display: 'Project run until complete' },
         skills: [], projectId: data.projectId, runUntilComplete: true,
-        acceptanceCriteria: data.acceptanceCriteria?.trim(), swarmMode: data.swarmMode ?? 'automatic', continuationAttempts: 0, maxContinuationAttempts: 100,
+        acceptanceCriteria: data.acceptanceCriteria?.trim(), swarmMode: data.swarmMode ?? 'automatic', continuationAttempts: 0, maxContinuationAttempts: 1000,
         workspaceDir: data.workspaceDir, deliver: 'chat', enabled: true, nextRunAt: now,
         lastRunAt: null, lastStartedAt: null, lastFinishedAt: null, lastStatus: 'pending', createdAt: now,
       }
       persist([...get().tasks, task], get().outputs)
       void get().triggerRun(task.id)
       return task
+    },
+
+    respondToProjectRun: async (id, response) => {
+      const current = get().tasks.find((task) => task.id === id)
+      if (!current?.runUntilComplete || !response.trim()) return
+      const tasks = get().tasks.map((task) => task.id === id ? { ...task, prompt: task.prompt + '\\n\\nUser clarification:\\n' + response.trim(), lastStatus: 'pending' as const, enabled: true, nextRunAt: Date.now(), lastError: undefined, lastProgress: 'User clarification received; execution resumed.' } : task)
+      persist(tasks, get().outputs)
+      void get().triggerRun(id)
     },
 
     removeTask: async (id) => {
