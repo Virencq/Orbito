@@ -262,8 +262,11 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         return {
           ...task,
           enabled,
-          lastStatus: enabled ? task.lastStatus : 'cancelled',
-          nextRunAt: enabled ? nextRun(task, Date.now()) : null,
+          lastStatus: enabled ? (task.runUntilComplete ? 'pending' : task.lastStatus) : 'cancelled',
+          continuationAttempts: enabled && task.runUntilComplete ? 0 : task.continuationAttempts,
+          lastError: enabled ? undefined : task.lastError,
+          lastProgress: enabled && task.runUntilComplete ? 'Project run resumed by user.' : task.lastProgress,
+          nextRunAt: enabled ? (task.runUntilComplete ? Date.now() : nextRun(task, Date.now())) : null,
         }
       })
       persist(tasks, get().outputs)
