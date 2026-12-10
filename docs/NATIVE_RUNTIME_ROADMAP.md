@@ -91,9 +91,9 @@ Tests must cover eligibility/lifecycle/org-chain rejection, ranking determinism,
 
 Acceptance: multiple agents can execute independent tasks, coordinate dependencies, report outcomes and recover safely from worker interruption; a newly created project automatically receives a justified team/assignment plan when qualified agents exist.
 
-## Paperclip extraction reference
+## Native project orchestration
 
-The detailed source inspection and translated patterns are documented in [PAPERCLIP_ORCHESTRATION_EXTRACTION.md](PAPERCLIP_ORCHESTRATION_EXTRACTION.md). Orbito adopts the concepts—eligibility gates, minimal task decomposition, durable assignment wakeups, fair queues, leases, heartbeats, safe reassignment and recovery—not Paperclip's server, schema or runtime.
+Orbito owns project planning, cross-domain agent assignment, task dependencies, permissions and progress. Coding tasks are delegated through the coding-runtime adapter. JCode's built-in swarm is the preferred parallel execution mechanism for repository work; Orbito configures it per project and does not reimplement its internal worker coordination.
 
 ## Performance requirements
 
