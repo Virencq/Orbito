@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, FormEvent, KeyboardEvent } from 'react'
-import { ArrowLeft, ChevronDown, Clock3, Folder, LockKeyhole, MessageSquare, Pencil, Pin, Plus, Send } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Clock3, Folder, LockKeyhole, MessageSquare, Pencil, Pin, Plus, Send, PlayCircle, PauseCircle } from 'lucide-react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { useAppStore } from '../../stores'
 import { useWorkspaceStore, type CoworkProject } from '../../stores/workspaceStore'
@@ -69,6 +69,8 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
     return () => { cancelled = true }
   }, [activeProject.id, activeProject.path, activeProject.instructions])
   const tasks = useTaskStore((s) => s.tasks)
+  const startProjectRun = useTaskStore((s) => s.startProjectRun)
+  const toggleTask = useTaskStore((s) => s.toggleTask)
   useEffect(() => setActiveSkillSuggestion(0), [slashQuery])
   useEffect(() => {
     if (!showSlashSuggestions) return
@@ -103,7 +105,7 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
       return pathTokens.some((token) => userText.includes(token)) && pathTokens.length > 0
     }).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8)
   }, [sessions, messages, activeProject.id, activeProject.sessionId, activeProject.sessionIds, activeProject.name, activeProject.path])
-  const projectTasks = tasks.filter((task) => activeProject.path && task.workspaceDir && task.workspaceDir.replace(/\\/g, '/').toLowerCase() === activeProject.path.replace(/\\/g, '/').toLowerCase())
+  const projectTasks = tasks.filter((task) => task.projectId === activeProject.id || (activeProject.path && task.workspaceDir && task.workspaceDir.replace(/\\/g, '/').toLowerCase() === activeProject.path.replace(/\\/g, '/').toLowerCase()))
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -188,7 +190,8 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="text-[12px] font-semibold text-[#dedbd4]">JCode</span>
-                    <span className="text-[12px] text-[#89877f]">Default</span>
+                    <select aria-label="Project coding swarm mode" value={activeProject.swarmMode ?? 'automatic'} onChange={(event) => updateProject(activeProject.id, { swarmMode: event.target.value as 'automatic' | 'swarm' })} className="max-w-[150px] rounded-md border border-[#454540] bg-[#292926] px-2 py-1 text-[11px] text-[#d8d5ce]" title="JCode built-in swarm mode"><option value="automatic">Swarm: Automatic</option><option value="swarm">Swarm: Always on</option></select>
+                    <button type="button" disabled={!prompt.trim()} onClick={async () => { const goal = prompt.trim(); await startProjectRun({ projectId: activeProject.id, name: activeProject.name, goal, workspaceDir: activeProject.path || useAppStore.getState().workspaceDir || undefined, swarmMode: activeProject.swarmMode ?? 'automatic' }); setPrompt('') }} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#5b5148] px-2.5 text-[11px] text-[#e9e7e2] hover:bg-[#30302c] disabled:opacity-40" title="Keep working until acceptance criteria are verified"><PlayCircle size={14}/>Run until done</button>
                     <button type="submit" disabled={!prompt.trim()} className="grid h-8 w-8 place-items-center rounded-lg bg-[#2e2e2a] text-[#e9e7e2] hover:bg-[#41413b] disabled:opacity-40" title="Start project chat"><Send size={15}/></button>
                   </div>
                 </div>
@@ -249,7 +252,8 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
 
         <div className="px-5 py-4">
           <div className="flex items-center justify-between"><h2 className="text-[13px] font-semibold text-[#e9e7e2]">Scheduled</h2><button onClick={onOpenScheduled} className="rounded-md p-1 text-[#b8b5ae] hover:bg-[#2d2d29]" title="Manage scheduled tasks"><Plus size={15}/></button></div>
-          {projectTasks.length ? projectTasks.slice(0, 5).map((task) => <button key={task.id} onClick={onOpenScheduled} className="mt-3 flex w-full items-start gap-2 text-left"><Clock3 size={13} className="mt-0.5 shrink-0 text-[#96938b]"/><span className="min-w-0 flex-1"><span className="block truncate text-[12px] text-[#e9e7e2]">{task.name}</span><span className="block text-[11px] text-[#96938b]">{task.enabled ? 'Active' : 'Paused'}</span></span></button>) : <p className="mt-2 text-[12px] leading-5 text-[#89877f]">No scheduled tasks linked to this project.</p>}
+          {projectTasks.filter((task) => task.runUntilComplete).slice(0, 5).map((task) => <div key={task.id} className="mt-3 flex items-center gap-2 text-[12px]"><span className="min-w-0 flex-1"><span className="block truncate text-[#e9e7e2]">{task.name}</span><span className="block text-[11px] text-[#96938b]">{task.lastStatus === 'running' ? 'Working' : task.lastStatus === 'pending' ? 'Queued to continue' : task.lastStatus === 'completed' ? 'Completed' : task.lastStatus === 'waiting_for_approval' ? 'Needs your input' : task.lastStatus} · {task.continuationAttempts || 0} cycles</span>{task.lastProgress && <span className="block truncate text-[10px] text-[#89877f]">{task.lastProgress}</span>}</span>{task.lastStatus !== 'completed' && <button onClick={() => void toggleTask(task.id)} className="shrink-0 rounded-md border border-[#454540] px-2 py-1 text-[10px] text-[#d8d5ce] hover:bg-[#30302c]">{task.enabled ? 'Pause' : 'Resume'}</button>}</div>)}
+          {projectTasks.length ? projectTasks.filter((task) => !task.runUntilComplete).slice(0, 5).map((task) => <button key={task.id} onClick={onOpenScheduled} className="mt-3 flex w-full items-start gap-2 text-left"><Clock3 size={13} className="mt-0.5 shrink-0 text-[#96938b]"/><span className="min-w-0 flex-1"><span className="block truncate text-[12px] text-[#e9e7e2]">{task.name}</span><span className="block text-[11px] text-[#96938b]">{task.enabled ? 'Active' : 'Paused'}</span></span></button>) : <p className="mt-2 text-[12px] leading-5 text-[#89877f]">No scheduled tasks linked to this project.</p>}
         </div>
       </aside>
     </div>
