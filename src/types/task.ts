@@ -81,6 +81,7 @@ export interface ScheduledTask {
   lastFinishedAt?: number | null
   lastRunId?: string
   pendingApprovalId?: string
+  pendingToolApproval?: { requestId: string; toolName: string }
   lastTrigger?: 'manual' | 'scheduled'
   lastStatus: TaskStatus
   /** Project-level execution remains queued until the acceptance criteria are verified. */
