@@ -100,7 +100,7 @@ function runtimePrompt(task: ScheduledTask, context: string[] = [], projectInstr
   return [
     task.agentRuntime?.agentSystemPrompt,
     task.agentRuntime?.agentSkillsBlock,
-    projectInstructions.length ? '## Project instruction files\\n' + projectInstructions.join('\\n\\n') : '',
+    projectInstructions.length ? '## Project instruction files\n' + projectInstructions.join('\n\n') : '',
     task.runUntilComplete ? [
       '## Persistent project execution contract',
       'Continue working on this project goal across repeated execution cycles until its acceptance criteria are genuinely satisfied.',
@@ -117,7 +117,7 @@ function runtimePrompt(task: ScheduledTask, context: string[] = [], projectInstr
 
 async function executeTask(task: ScheduledTask, context: string[] = []): Promise<string> {
   const instructionFiles = task.workspaceDir ? await readProjectInstructionFiles(task.workspaceDir) : []
-  const projectInstructions = instructionFiles.map((file) => '### ' + file.name + '\\n' + file.content)
+  const projectInstructions = instructionFiles.map((file) => '### ' + file.name + '\n' + file.content)
   const session = await JCode.createSession(task.workspaceDir)
   let output = ''
   const unsubscribe = await JCode.subscribeStream(session.id, {
