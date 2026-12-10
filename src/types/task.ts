@@ -83,6 +83,13 @@ export interface ScheduledTask {
   pendingApprovalId?: string
   lastTrigger?: 'manual' | 'scheduled'
   lastStatus: TaskStatus
+  /** Project-level execution remains queued until the acceptance criteria are verified. */
+  projectId?: string
+  runUntilComplete?: boolean
+  acceptanceCriteria?: string
+  continuationAttempts?: number
+  maxContinuationAttempts?: number
+  lastProgress?: string
   lastError?: string
   createdAt: number
 }
