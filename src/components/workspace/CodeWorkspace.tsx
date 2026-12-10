@@ -97,7 +97,7 @@ export function CodeWorkspace() {
             </label>
             {activeProjectRun && <span className="max-w-[150px] truncate text-[10px] text-[#81786f]" title={activeProjectRun.lastProgress || activeProjectRun.lastStatus}>{activeProjectRun.lastStatus === 'running' ? 'Working' : activeProjectRun.lastStatus === 'pending' ? 'Queued' : activeProjectRun.lastStatus === 'completed' ? 'Completed' : activeProjectRun.lastStatus === 'waiting_for_approval' ? 'Needs input' : activeProjectRun.lastStatus} · {activeProjectRun.continuationAttempts || 0}</span>}
             {activeProjectRun && activeProjectRun.lastStatus !== 'completed' && activeProjectRun.lastStatus !== 'waiting_for_approval' && <button onClick={() => void toggleTask(activeProjectRun.id)} className="h-8 rounded-md border border-[#e2ddd7] bg-white px-2 text-[10px] text-[#403a34]">{activeProjectRun.enabled ? 'Pause run' : 'Resume run'}</button>}
-            <button onClick={() => setShowRunPanel((value) => !value)} className="h-8 rounded-md border border-[#d8c5b5] bg-[#f8f1eb] px-2.5 text-[11px] text-[#9b562f] flex items-center gap-1.5"><PlayCircle size={13}/>Run until done</button>
+            <button onClick={() => setShowRunPanel((value) => !value)} className="h-8 rounded-md border border-[#d8c5b5] bg-[#f8f1eb] px-2.5 text-[11px] text-[#9b562f] flex items-center gap-1.5"><PlayCircle size={13}/>{activeProjectRun?.lastStatus === 'waiting_for_approval' ? 'Respond' : 'Run until done'}</button>
             </>
           )}
           <button
