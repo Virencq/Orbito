@@ -2,7 +2,7 @@
 
 ## Product objective
 
-Orbito is an independent AI workspace and agent operating system. It must not require Paperclip and must not depend on JCode for ordinary chat. Paperclip is a source of product concepts, not a runtime dependency or codebase to fork.
+Orbito is an independent AI workspace and agent operating system. It must not depend on any external project-management runtime. JCode is an optional coding execution backend; ordinary chat and cross-domain project coordination remain Orbito responsibilities.
 
 The application uses Tauri 2, Rust and React/TypeScript. Keep native capabilities behind adapters so the product remains portable across Windows, Linux and macOS and can retain a web deployment where supported.
 
@@ -55,7 +55,7 @@ The queue must respect dependencies, per-agent concurrency, task priority and ag
 
 Automatic assignment is not automatic authorization. Tool permissions, budgets, filesystem scopes and human approval gates remain enforced for every task. If no qualified agent exists, the planner reports the capability gap rather than inventing an assignment. Ambiguous requirements, budget conflicts and sensitive actions are escalated.
 
-See [Paperclip Orchestration Patterns Extracted for Orbito](PAPERCLIP_ORCHESTRATION_EXTRACTION.md) for the inspected source patterns and [Native Runtime Roadmap](NATIVE_RUNTIME_ROADMAP.md) for implementation milestones.
+See [Native Runtime Roadmap](NATIVE_RUNTIME_ROADMAP.md) for implementation milestones and project orchestration behavior.
 
 ## Provider-neutral contracts
 
@@ -100,8 +100,8 @@ Implement in small, testable stages. Keep the current JCode ACP path working whi
 
 ## Non-goals
 
-- Paperclip as a required service or embedded dependency
-- Forking Paperclip
+- Any external project-management runtime as a required service or embedded dependency
+- Forking or embedding another agent-management application
 - JCode as the universal chat engine
 - Mandatory Pi, OpenCode or Electron runtime
 - Sending every user message through a coding agent
