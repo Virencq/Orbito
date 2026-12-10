@@ -25,7 +25,8 @@ export function CodeWorkspace() {
   const [runCriteria, setRunCriteria] = useState('')
   const [runResponse, setRunResponse] = useState('')
   const startProjectRun = useTaskStore((s) => s.startProjectRun)
-  const projectRuns = useTaskStore((s) => s.tasks.filter((task) => task.projectId === activeCodeProjectId && task.runUntilComplete))
+  const allTasks = useTaskStore((s) => s.tasks)
+  const projectRuns = allTasks.filter((task) => task.projectId === activeCodeProjectId && task.runUntilComplete)
   const toggleTask = useTaskStore((s) => s.toggleTask)
   const respondToProjectRun = useTaskStore((s) => s.respondToProjectRun)
   const activeProjectRun = [...projectRuns].reverse().find((task) => task.enabled || task.lastStatus === 'waiting_for_approval') || [...projectRuns].reverse()[0]
