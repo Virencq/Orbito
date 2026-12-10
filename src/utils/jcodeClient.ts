@@ -20,6 +20,7 @@ export interface JCodePromptOptions {
   images?: Array<{ data: string; mimeType: string }>;
   webSearchConfig?: unknown;
   allowedSseMcpToolNames?: string[];
+  executionMode?: 'automatic' | 'swarm';
 }
 
 export interface StreamHandlers {
@@ -282,7 +283,16 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
   };
 }
 
+const swarmEnabledSessions = new Set<string>()
+
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}) {
+  // JCode owns its swarm implementation. Activate its native slash command once
+  // per ACP session only when a project explicitly requests Always on.
+  if (options.executionMode === 'swarm' && !swarmEnabledSessions.has(sessionId)) {
+    const activation = await prompt(sessionId, '/effort swarm', { ...options, executionMode: 'automatic', images: undefined })
+    if (activation.error) return activation
+    swarmEnabledSessions.add(sessionId)
+  }
   // Centralize global instruction injection so every JCode prompt path uses the
   // same saved file (chat, Code, and scheduled/background prompts).
   let globalInstructions = ''
@@ -300,6 +310,9 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
     options.systemPrompt?.trim() || '',
+    options.executionMode === 'automatic'
+      ? 'CODING EXECUTION POLICY: Use JCode built-in swarm capabilities automatically when the task has independent work that benefits from parallel agents. Keep simple or tightly coupled tasks with one agent. Coordinate and integrate worker results before reporting completion.'
+      : '',
     text,
   ].filter(Boolean)
   const finalPrompt = promptSections.join('\n\n')
