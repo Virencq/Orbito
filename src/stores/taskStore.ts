@@ -328,6 +328,7 @@ export const useTaskStore = create<TaskState>()((set, get) => {
           if (task.id !== id) return task
           const message = error instanceof Error ? error.message : String(error)
           if (task.runUntilComplete) {
+            if (!task.enabled) return { ...task, lastStatus: 'cancelled' as const, lastFinishedAt: finished, nextRunAt: null, enabled: false, lastProgress: 'Project run paused by user.' }
             const attempts = (task.continuationAttempts || 0) + 1
             const maxAttempts = task.maxContinuationAttempts ?? 100
             const exhausted = attempts >= maxAttempts
