@@ -1,112 +1,88 @@
-# Cowork Desktop Architecture
+# Orbito Architecture
 
-## Objective
+## Product objective
 
-Cowork Desktop is a Windows-first Tauri 2 desktop agent built as a native Cowork desktop application and powered by the existing installed JCode CLI through JCode ACP.
+Orbito is an independent AI workspace and agent operating system. It must not require Paperclip and must not depend on JCode for ordinary chat. Paperclip is a source of product concepts, not a runtime dependency or codebase to fork.
 
-The UI is English-only.
+The application uses Tauri 2, Rust and React/TypeScript. Keep native capabilities behind adapters so the product remains portable across Windows, Linux and macOS and can retain a web deployment where supported.
 
-## Runtime
+## Runtime topology
 
-React UI -> Tauri IPC -> Rust agent adapter -> JCode ACP -> installed JCode CLI/runtime
+```text
+React UI
+  -> Request Router
+      -> Direct Chat Runtime (streaming provider API)
+      -> Coding Runtime Adapter (JCode ACP and future adapters)
+      -> Native Orbito Agent Orchestrator
+          -> Agent Runtime Workers
+          -> Task / Dependency Engine
+          -> Scheduler / Heartbeats
+          -> Memory / Knowledge
+          -> Skills / Teaching
+          -> Tools / MCP
+          -> Permissions / Approvals / Budgets
+  -> Normalized event stream
+  -> UI + persistent sessions, tasks and artifacts
+```
 
-Pi is not used as the agent runtime.
-OpenCode is not used as the agent runtime.
-Electron is not used.
+## Three execution paths
 
-## Core application components
+### 1. Direct chat
 
-The application maintains its own product identity and uses reusable native desktop infrastructure:
+Use a direct provider API for ordinary conversation, explanation, summarization and lightweight drafting. It must stream output directly into the chat UI and must not spawn JCode or create an ACP process. Provider adapters should support OpenAI-compatible APIs and provider-specific implementations where needed.
 
-- Tauri 2 desktop shell
-- React/TypeScript application structure
-- MCP manager
-- Skills management
-- credential storage
-- application configuration
-- filesystem/workspace handling
-- task/session state
-- scheduling/background infrastructure where compatible
-- existing tests and build configuration
+The Rust backend owns HTTP transport and secret access. Reuse HTTP clients, avoid repeated connection setup, support cancellation and normalize provider chunks into a common event model. Keep context bounded and include only relevant conversation/project context.
 
-## Components to replace
+### 2. Coding execution
 
-Replace the Pi-specific runtime layer:
+JCode CLI through ACP remains available as an optional coding adapter for repository edits, terminal work, debugging and other tasks that require an agent operating on a code workspace. Its ACP protocol stays isolated in the adapter. Other coding engines may be added through the same interface.
 
-- src-tauri/src/pi_server.rs
-- src-tauri/pi-server/
-- Pi-specific frontend API/types and event handling
-- Pi-specific package dependencies
+### 3. Native Orbito orchestration
 
-The replacement is a provider-neutral agent layer:
+Orbito owns multi-agent coordination. The orchestrator classifies work, creates tasks, selects agents and execution adapters, tracks dependencies, supervises workers, collects results and requests human approval for privileged actions. It must support background execution and scheduled heartbeats.
 
-- src-tauri/src/agent/
-- JCode ACP transport
-- JCode session manager
-- normalized agent events
-- permission bridge
-- model/config bridge
+## Provider-neutral contracts
 
-## JCode requirement
+Define stable interfaces for:
+- chat: stream, cancel, list/configure models
+- coding: create/resume session, prompt, cancel, permission response, close
+- agent orchestration: create task, assign, delegate, await dependencies, report result
+- events: text delta, reasoning/status, tool start/result, approval required, completion, failure
 
-Use the JCode CLI already installed on the user's Windows system.
+Frontend components consume normalized events and never parse ACP or provider-specific wire messages.
 
-The application should locate JCode rather than bundle a second copy by default.
+## Credentials and security
 
-The ACP process should be long-lived for an active session and should support:
+- Store provider credentials using the existing OS-backed credential storage facilities.
+- Do not store secrets in browser localStorage, SQLite plaintext, source files or logs.
+- Scope MCP tools, filesystem access and execution permissions to the active agent/task.
+- Require approval for sensitive actions according to policy.
+- Record auditable execution events without recording secrets.
 
-- initialize
-- session/new
-- session/load
-- session/resume
-- session/prompt
-- session/cancel
-- session/close
-- model/configuration changes
-- reasoning effort changes where supported
-- streaming events
-- tool calls
-- permission requests
-- errors
+## Native agent platform capabilities
 
-## UI architecture
+- Organization chart and agent roles
+- Agent creation, enable/disable and runtime selection
+- Task queue, assignment, delegation and dependency graph
+- Background workers, scheduler and heartbeat
+- Agent-specific memory and controlled shared knowledge
+- Agent teaching studio for instructions, files, skills and evaluations
+- Model/provider selection per agent
+- Budgets, quotas, approval gates and audit trail
+- MCP and other tool integrations with least-privilege access
 
-Use a three-region desktop layout:
+## Existing application systems
 
-- resizable left navigation sidebar
-- central task workspace
-- resizable right contextual sidebar
+Preserve and integrate existing Tauri shell, React UI, MCP manager, Skills, credential storage, filesystem/workspaces, projects, session/task persistence, scheduling, artifacts, settings, voice and tests. Do not replace working subsystems merely to match another product.
 
-Panel widths must persist across restarts.
+## Migration strategy
 
-## English-only policy
+Implement in small, testable stages. Keep the current JCode ACP path working while the direct chat runtime is introduced. Switch ordinary chat only after provider configuration, secret storage, streaming, cancellation, persistence and error handling are tested. Then add routing and the native orchestrator incrementally.
 
-All application UI text must be English.
+## Non-goals
 
-Do not ship Chinese translations, Chinese labels, Chinese menu items, Chinese onboarding, or Chinese documentation as application resources.
-
-Do not add a Chinese locale.
-
-Developer comments and source identifiers should also use English.
-
-Third-party packages may contain their own documentation or metadata; do not modify third-party source merely because it contains another language.
-
-## Design direction
-
-Use an original implementation with the same broad visual language requested by the project:
-
-- warm neutral background
-- charcoal text
-- warm orange accent
-- rounded surfaces
-- subtle borders
-- restrained shadows
-- generous spacing
-- polished typography
-- minimal visual noise
-
-Do not copy proprietary Claude/Anthropic source code or assets.
-
-## Target
-
-The result should feel like a polished Cowork desktop agent, using JCode as the actual agent engine.
+- Paperclip as a required service or embedded dependency
+- Forking Paperclip
+- JCode as the universal chat engine
+- Mandatory Pi, OpenCode or Electron runtime
+- Sending every user message through a coding agent
