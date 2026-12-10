@@ -14,7 +14,8 @@ Orbito brings AI-assisted work into one Windows desktop app. Organize work by pr
 
 ## What Orbito includes
 
-- **Project-based work:** Keep conversations and workspace context organized around projects.
+- **Project-based work:** Keep conversations and workspace context organized around projects; start persistent runs that resume until acceptance criteria are verified.
+- **Coding swarms:** Choose automatic or always-on JCode swarm execution per project.
 - **Agent conversations:** Work through the JCode CLI using the Agent Client Protocol (ACP).
 - **Tools and integrations:** Connect MCP servers and use Skills where configured.
 - **Persistent workspace context:** Keep relevant workspace files and conversation history available to your work.
@@ -56,6 +57,8 @@ Then follow the [JCode setup guide](https://www.j-code.net/docs/get-started) to 
 Use a trusted Orbito Windows installer when one is available from the project's official release page. The repository currently has no published GitHub release, so there is no verified release download linked here yet.
 
 If you are building from source, follow the development steps below.
+
+See [Persistent Project Execution](docs/PROJECT_EXECUTION.md) for run lifecycle, recovery, pause/resume, and completion behaviour.
 
 ## Development
 
