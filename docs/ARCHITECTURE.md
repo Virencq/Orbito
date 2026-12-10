@@ -14,15 +14,17 @@ React UI
       -> Direct Chat Runtime (streaming provider API)
       -> Coding Runtime Adapter (JCode ACP and future adapters)
       -> Native Orbito Agent Orchestrator
-          -> Agent Runtime Workers
-          -> Task / Dependency Engine
+          -> Project Planner / Automatic Assignment
+          -> Agent Registry / Eligibility and Capability Matching
+          -> Task Queue / Dependency Engine / Fair Dispatch
+          -> Agent Runtime Workers / Leases / Recovery
           -> Scheduler / Heartbeats
           -> Memory / Knowledge
           -> Skills / Teaching
           -> Tools / MCP
           -> Permissions / Approvals / Budgets
   -> Normalized event stream
-  -> UI + persistent sessions, tasks and artifacts
+  -> UI + persistent sessions, projects, tasks and artifacts
 ```
 
 ## Three execution paths
@@ -39,15 +41,29 @@ JCode CLI through ACP remains available as an optional coding adapter for reposi
 
 ### 3. Native Orbito orchestration
 
-Orbito owns multi-agent coordination. The orchestrator classifies work, creates tasks, selects agents and execution adapters, tracks dependencies, supervises workers, collects results and requests human approval for privileged actions. It must support background execution and scheduled heartbeats.
+Orbito owns multi-agent coordination. The orchestrator decomposes project objectives into tasks, selects agents and execution adapters, tracks dependencies, supervises workers, collects results and requests human approval for privileged actions. It supports background execution and scheduled heartbeats.
+
+**Default project assignment mode: automatic.** New projects use `assignment_mode = "automatic"`. The planner analyzes objectives, constraints, deliverables and acceptance criteria, creates a minimal dependency-aware task graph, and automatically assigns ready tasks to qualified agents. Users can override individual assignments, pin/exclude agents, or switch a project to manual or approval-before-assignment mode.
+
+Assignment follows a two-stage policy:
+1. **Hard eligibility filter:** enabled/ready lifecycle, same project/organization scope, valid reporting chain, required skills, tools, runtime support, permissions, capacity and budget.
+2. **Candidate ranking:** capability fit, relevant project knowledge, availability, current workload, deadline fit and estimated cost.
+
+Each task has one accountable owner unless an explicit collaboration contract requires multiple agents. Assignment decisions include a rationale and planner revision. Persist assignment changes and dispatch through a durable, idempotent outbox. Workers claim tasks with atomic leases; assignment revisions prevent stale workers from committing after reassignment.
+
+The queue must respect dependencies, per-agent concurrency, task priority and age. Aging and reserved recovery capacity prevent starvation. Reassignment invalidates stale queued work safely, preserves history and wakes the new owner. Worker heartbeats and lease expiry support bounded retries and crash recovery.
+
+Automatic assignment is not automatic authorization. Tool permissions, budgets, filesystem scopes and human approval gates remain enforced for every task. If no qualified agent exists, the planner reports the capability gap rather than inventing an assignment. Ambiguous requirements, budget conflicts and sensitive actions are escalated.
+
+See [Paperclip Orchestration Patterns Extracted for Orbito](PAPERCLIP_ORCHESTRATION_EXTRACTION.md) for the inspected source patterns and [Native Runtime Roadmap](NATIVE_RUNTIME_ROADMAP.md) for implementation milestones.
 
 ## Provider-neutral contracts
 
 Define stable interfaces for:
 - chat: stream, cancel, list/configure models
 - coding: create/resume session, prompt, cancel, permission response, close
-- agent orchestration: create task, assign, delegate, await dependencies, report result
-- events: text delta, reasoning/status, tool start/result, approval required, completion, failure
+- orchestration: plan project, create/update task graph, evaluate agent eligibility, assign/reassign, claim/renew/release lease, dispatch wakeup, await dependencies, report result
+- events: text delta, reasoning/status, tool start/result, assignment created/changed, worker state, approval required, completion, failure
 
 Frontend components consume normalized events and never parse ACP or provider-specific wire messages.
 
@@ -63,8 +79,11 @@ Frontend components consume normalized events and never parse ACP or provider-sp
 
 - Organization chart and agent roles
 - Agent creation, enable/disable and runtime selection
-- Task queue, assignment, delegation and dependency graph
-- Background workers, scheduler and heartbeat
+- Project planner and automatic agent assignment by default
+- Eligibility checks, capability matching and workload-aware ranking
+- User overrides, project-level pin/exclude and manual assignment modes
+- Task queue, dependency graph, concurrency limits and fair dispatch
+- Durable assignment events, atomic leases, heartbeats and crash recovery
 - Agent-specific memory and controlled shared knowledge
 - Agent teaching studio for instructions, files, skills and evaluations
 - Model/provider selection per agent
@@ -77,7 +96,7 @@ Preserve and integrate existing Tauri shell, React UI, MCP manager, Skills, cred
 
 ## Migration strategy
 
-Implement in small, testable stages. Keep the current JCode ACP path working while the direct chat runtime is introduced. Switch ordinary chat only after provider configuration, secret storage, streaming, cancellation, persistence and error handling are tested. Then add routing and the native orchestrator incrementally.
+Implement in small, testable stages. Keep the current JCode ACP path working while the direct chat runtime is introduced. Switch ordinary chat only after provider configuration, secret storage, streaming, cancellation, persistence and error handling are tested. Then implement native orchestration incrementally, with automatic project-level assignment as the default.
 
 ## Non-goals
 
