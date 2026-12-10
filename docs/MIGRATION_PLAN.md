@@ -74,7 +74,7 @@ Automatic assignment must never bypass authorization. If no eligible agent exist
 
 Acceptance: multiple agents can execute independent tasks, coordinate dependencies, report outcomes and recover from worker interruption. Tests cover eligibility, deterministic matching, idempotency, fairness, lease recovery, reassignment races and permission boundaries.
 
-Reference the [Paperclip extraction](PAPERCLIP_ORCHESTRATION_EXTRACTION.md) for the upstream concepts translated into Orbito-native behavior. Do not copy Paperclip's runtime, database schema or server.
+Keep orchestration native to Orbito. For repository coding, delegate parallel work to JCode's built-in swarm through the coding adapter; do not duplicate its internal swarm coordinator.
 
 ## Phase 6 — Unified UI
 
