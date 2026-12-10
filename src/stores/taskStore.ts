@@ -21,6 +21,9 @@ type CreateTaskInput = {
   deliver?: TaskDelivery
   deliverSessionId?: string
   enabled?: boolean
+  projectId?: string
+  runUntilComplete?: boolean
+  acceptanceCriteria?: string
 }
 
 type TaskOutput = {
@@ -41,6 +44,7 @@ interface TaskState {
   toggleTask: (id: string) => Promise<void>
   triggerRun: (id: string) => Promise<void>
   fetchOutput: (id: string) => Promise<TaskOutput[]>
+  startProjectRun: (data: { projectId: string; name: string; goal: string; acceptanceCriteria?: string; workspaceDir?: string }) => Promise<ScheduledTask>
 }
 
 function loadTasks(): ScheduledTask[] {
@@ -53,12 +57,9 @@ function loadTasks(): ScheduledTask[] {
     const normalized = tasks.map((task) => {
       if (task.lastStatus !== 'running') return task
       recovered = true
-      return {
-        ...task,
-        lastStatus: 'failed' as const,
-        lastError: task.lastError || 'Interrupted because Orbito closed before the task finished.',
-        lastFinishedAt: recoveredAt,
-      }
+      return task.runUntilComplete
+        ? { ...task, lastStatus: 'pending' as const, enabled: true, nextRunAt: recoveredAt + 5000, lastError: 'Recovered after Orbito restarted; the project run will resume.' }
+        : { ...task, lastStatus: 'failed' as const, lastError: task.lastError || 'Interrupted because Orbito closed before the task finished.', lastFinishedAt: recoveredAt }
     })
     if (recovered) {
       try {
@@ -96,6 +97,15 @@ function runtimePrompt(task: ScheduledTask, context: string[] = []) {
   return [
     task.agentRuntime?.agentSystemPrompt,
     task.agentRuntime?.agentSkillsBlock,
+    task.runUntilComplete ? [
+      '## Persistent project execution contract',
+      'Continue working on this project goal across repeated execution cycles until its acceptance criteria are genuinely satisfied.',
+      'Inspect the current repository/workspace state at the start of every cycle. Preserve completed work; do not redo it unnecessarily.',
+      'Make concrete changes, run relevant tests or checks, and record what remains. Do not claim completion without evidence.',
+      'At the end of your response, emit exactly one control line: ORBITO_PROJECT_STATE: COMPLETE, ORBITO_PROJECT_STATE: CONTINUE, or ORBITO_PROJECT_STATE: BLOCKED.',
+      'Use COMPLETE only when all acceptance criteria are implemented and verified. Use CONTINUE when work remains or verification is incomplete. Use BLOCKED only when a user decision, approval, missing credential, or unavailable dependency is required.',
+      task.acceptanceCriteria ? 'Acceptance criteria: ' + task.acceptanceCriteria : 'Derive concrete acceptance criteria from the user goal. If the goal is materially ambiguous, use BLOCKED and ask one concise question.',
+    ].join('\n') : '',
     context.length ? `## Previous scheduled task output\n${context.join('\n\n')}\n\nUse this only as task context; do not repeat it unless relevant.` : '',
     task.prompt,
   ].filter((part) => part?.trim()).join('\n\n')
@@ -210,6 +220,23 @@ export const useTaskStore = create<TaskState>()((set, get) => {
       return task
     },
 
+    startProjectRun: async (data) => {
+      const now = Date.now()
+      const task: ScheduledTask = {
+        id: crypto.randomUUID(),
+        name: data.name.trim() ? 'Project: ' + data.name.trim() : 'Project execution',
+        prompt: data.goal.trim(),
+        schedule: { kind: 'once', runAt: new Date(now).toISOString(), display: 'Project run until complete' },
+        skills: [], projectId: data.projectId, runUntilComplete: true,
+        acceptanceCriteria: data.acceptanceCriteria?.trim(), continuationAttempts: 0, maxContinuationAttempts: 100,
+        workspaceDir: data.workspaceDir, deliver: 'chat', enabled: true, nextRunAt: now,
+        lastRunAt: null, lastStartedAt: null, lastFinishedAt: null, lastStatus: 'pending', createdAt: now,
+      }
+      persist([...get().tasks, task], get().outputs)
+      void get().triggerRun(task.id)
+      return task
+    },
+
     removeTask: async (id) => {
       const tasks = get().tasks.filter((task) => task.id !== id)
       const outputs = { ...get().outputs }
@@ -247,10 +274,9 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         if (current.deliver !== 'chat' && current.deliver !== 'silent') {
           throw new Error('External platform delivery is not connected to the JCode-only runtime yet. Use Chat or Silent delivery.')
         }
-        const context = (current.contextFrom || [])
-          .flatMap((taskId) => get().outputs[taskId] || [])
-          .slice(0, 10)
-          .map((output) => output.content)
+        const priorProjectWork = current.runUntilComplete ? (get().outputs[id] || []).slice(0, 5).reverse().map((output) => output.content) : []
+        const linkedTaskWork = (current.contextFrom || []).flatMap((taskId) => get().outputs[taskId] || []).slice(0, 10).map((output) => output.content)
+        const context = [...priorProjectWork, ...linkedTaskWork]
         const content = await executeTask(current, context)
         const finished = Date.now()
         const output: TaskOutput = { timestamp: new Date(finished).toISOString(), content: content || '(JCode completed without text output.)' }
@@ -258,22 +284,26 @@ export const useTaskStore = create<TaskState>()((set, get) => {
 
         tasks = get().tasks.map((task) => {
           if (task.id !== id) return task
+          if (task.runUntilComplete) {
+            const state = content.match(/ORBITO_PROJECT_STATE:\s*(COMPLETE|CONTINUE|BLOCKED)/i)?.[1]?.toUpperCase() || 'CONTINUE'
+            const attempts = (task.continuationAttempts || 0) + 1
+            const maxAttempts = task.maxContinuationAttempts ?? 100
+            const exhausted = attempts >= maxAttempts && state !== 'COMPLETE' && state !== 'BLOCKED'
+            const delayMs = Math.min(5 * 60_000, 15_000 * Math.pow(2, Math.min(attempts - 1, 5)))
+            const note = content.match(/ORBITO_PROJECT_PROGRESS:\s*(.+)/i)?.[1]?.trim()
+            if (state === 'COMPLETE') return { ...task, continuationAttempts: attempts, lastStatus: 'completed' as const, lastFinishedAt: finished, lastRunId: 'run-' + finished, nextRunAt: null, enabled: false, lastProgress: note || 'Acceptance criteria reported complete; see final output.' }
+            if (state === 'BLOCKED') return { ...task, continuationAttempts: attempts, lastStatus: 'waiting_for_approval' as const, lastFinishedAt: finished, lastRunId: 'run-' + finished, nextRunAt: null, enabled: false, lastProgress: note || 'Waiting for user input or approval.' }
+            if (exhausted) return { ...task, continuationAttempts: attempts, lastStatus: 'failed' as const, lastFinishedAt: finished, nextRunAt: null, enabled: false, lastError: 'Paused after ' + maxAttempts + ' continuation cycles. Resume the project run to continue.', lastProgress: note || 'Continuation limit reached.' }
+            return { ...task, continuationAttempts: attempts, lastStatus: 'pending' as const, lastFinishedAt: finished, lastRunId: 'run-' + finished, nextRunAt: finished + delayMs, enabled: true, lastError: undefined, lastProgress: note || 'Work remains; another execution cycle is queued.' }
+          }
           const repeatCompleted = (task.repeat?.completed || 0) + 1
           const reachedLimit = task.repeat?.times != null && repeatCompleted >= task.repeat.times
           const next = reachedLimit || task.schedule.kind === 'once' ? null : nextRun(task, finished)
-          return {
-            ...task,
-            lastStatus: 'completed' as const,
-            lastFinishedAt: finished,
-            lastRunId: `run-${finished}`,
-            nextRunAt: next,
-            enabled: reachedLimit || task.schedule.kind === 'once' ? false : task.enabled,
-            repeat: task.repeat ? { ...task.repeat, completed: repeatCompleted } : task.repeat,
-          }
+          return { ...task, lastStatus: 'completed' as const, lastFinishedAt: finished, lastRunId: 'run-' + finished, nextRunAt: next, enabled: reachedLimit || task.schedule.kind === 'once' ? false : task.enabled, repeat: task.repeat ? { ...task.repeat, completed: repeatCompleted } : task.repeat }
         })
 
         const liveTask = tasks.find((task) => task.id === id)
-        if (liveTask?.deliver === 'chat' && content) {
+        if (liveTask?.deliver === 'chat' && content && (!liveTask.runUntilComplete || liveTask.lastStatus === 'completed' || liveTask.lastStatus === 'waiting_for_approval')) {
           const sessionId = deliverToChat(liveTask, content)
           tasks = tasks.map((task) => task.id === id ? { ...task, deliverSessionId: sessionId } : task)
         }
@@ -281,11 +311,18 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         persist(tasks, outputs)
       } catch (error) {
         const finished = Date.now()
-        tasks = get().tasks.map((task) =>
-          task.id === id
-            ? { ...task, lastStatus: 'failed' as const, lastFinishedAt: finished, lastError: error instanceof Error ? error.message : String(error), nextRunAt: task.schedule.kind === 'once' ? null : nextRun(task, finished) }
-            : task
-        )
+        tasks = get().tasks.map((task) => {
+          if (task.id !== id) return task
+          const message = error instanceof Error ? error.message : String(error)
+          if (task.runUntilComplete) {
+            const attempts = (task.continuationAttempts || 0) + 1
+            const maxAttempts = task.maxContinuationAttempts ?? 100
+            const exhausted = attempts >= maxAttempts
+            const delayMs = Math.min(5 * 60_000, 15_000 * Math.pow(2, Math.min(attempts - 1, 5)))
+            return { ...task, continuationAttempts: attempts, lastStatus: exhausted ? 'failed' as const : 'pending' as const, lastFinishedAt: finished, lastError: message, nextRunAt: exhausted ? null : finished + delayMs, enabled: !exhausted, lastProgress: exhausted ? 'Paused after repeated execution errors.' : 'Execution error; retry queued.' }
+          }
+          return { ...task, lastStatus: 'failed' as const, lastFinishedAt: finished, lastError: message, nextRunAt: task.schedule.kind === 'once' ? null : nextRun(task, finished) }
+        })
         persist(tasks, get().outputs)
       }
     },
