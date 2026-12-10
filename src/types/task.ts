@@ -86,6 +86,7 @@ export interface ScheduledTask {
   /** Project-level execution remains queued until the acceptance criteria are verified. */
   projectId?: string
   runUntilComplete?: boolean
+  swarmMode?: 'automatic' | 'swarm'
   acceptanceCriteria?: string
   continuationAttempts?: number
   maxContinuationAttempts?: number
