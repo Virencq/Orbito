@@ -319,8 +319,9 @@ export const useTaskStore = create<TaskState>()((set, get) => {
           persist(waiting, get().outputs)
         })
         const finished = Date.now()
-        const output: TaskOutput = { timestamp: new Date(finished).toISOString(), content: content || '(JCode completed without text output.)' }
-        const outputs = { ...get().outputs, [id]: [output, ...(get().outputs[id] || [])].slice(0, 20) }
+        const storedContent = current.runUntilComplete && content.length > 30_000 ? content.slice(-30_000) : content
+        const output: TaskOutput = { timestamp: new Date(finished).toISOString(), content: storedContent || '(JCode completed without text output.)' }
+        const outputs = { ...get().outputs, [id]: [output, ...(get().outputs[id] || [])].slice(0, current.runUntilComplete ? 10 : 20) }
 
         tasks = get().tasks.map((task) => {
           if (task.id !== id) return task
