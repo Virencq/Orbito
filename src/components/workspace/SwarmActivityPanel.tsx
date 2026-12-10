@@ -1,0 +1,80 @@
+import type { ScheduledTask } from '../../types/task'
+
+interface SwarmActivityPanelProps {
+  tasks: ScheduledTask[]
+}
+
+function statusLabel(status: ScheduledTask['lastStatus']): string {
+  switch (status) {
+    case 'running': return 'Running'
+    case 'pending': return 'Queued'
+    case 'waiting_for_approval': return 'Needs approval'
+    case 'completed': return 'Completed'
+    case 'failed': return 'Failed'
+    case 'cancelled': return 'Stopped'
+  }
+}
+
+/** Lightweight project-run topology. It only renders workers represented by real task records. */
+export function SwarmActivityPanel({ tasks }: SwarmActivityPanelProps) {
+  const active = tasks.filter((task) => task.lastStatus === 'running')
+  const queued = tasks.filter((task) => task.lastStatus === 'pending')
+  const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
+  const hasActivity = tasks.length > 0
+
+  return (
+    <section className="border-b border-[#33332f] px-5 py-4" aria-label="Swarm activity">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-[13px] font-semibold text-[#e9e7e2]">Swarm activity</h2>
+        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[10px] ${active.length ? 'border-cyan-400/20 text-cyan-300' : 'border-[#3b3b36] text-[#aaa79f]'}`}>
+          <span className={`h-1.5 w-1.5 rounded-full ${active.length ? 'bg-cyan-400 animate-pulse' : 'bg-[#77756e]'}`} />
+          {active.length ? 'Active' : hasActivity ? 'Idle' : 'Standby'}
+        </span>
+      </div>
+
+      <div className="relative overflow-hidden rounded-xl border border-[#303b40] bg-[radial-gradient(ellipse_at_top,rgba(34,211,238,.08),transparent_65%),#171c1e] p-3">
+        <div className="relative mx-auto flex w-full flex-col items-center">
+          <div className={`relative z-10 flex h-12 w-12 items-center justify-center rounded-full border ${active.length ? 'border-cyan-300/60 shadow-[0_0_18px_rgba(34,211,238,.16)]' : 'border-[#465257]'} bg-[#1d292d]`}>
+            <span className={`absolute inset-1 rounded-full border border-cyan-300/20 ${active.length ? 'animate-pulse' : ''}`} />
+            <span className="text-[10px] font-semibold tracking-widest text-cyan-200">OR</span>
+          </div>
+          <div className="mt-2 text-[11px] font-medium text-[#e2edef]">Project coordinator</div>
+          <div className="text-[10px] text-[#829398]">JCode swarm runtime</div>
+          <div className="my-3 h-5 w-px bg-gradient-to-b from-cyan-300/50 to-[#435257]" />
+        </div>
+
+        {hasActivity ? (
+          <div className="space-y-2">
+            {tasks.slice(0, 5).map((task) => {
+              const running = task.lastStatus === 'running'
+              const waiting = task.lastStatus === 'waiting_for_approval'
+              const failed = task.lastStatus === 'failed'
+              return (
+                <div key={task.id} className="relative flex items-center gap-2 rounded-lg border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
+                  <span className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border ${running ? 'border-cyan-300/50 bg-cyan-300/10' : waiting || failed ? 'border-amber-300/30 bg-amber-300/5' : 'border-[#465257] bg-[#22292b]'}`}>
+                    <span className={`h-2 w-2 rounded-full ${running ? 'bg-cyan-300 animate-pulse' : waiting ? 'bg-amber-300' : failed ? 'bg-red-400' : task.lastStatus === 'completed' ? 'bg-emerald-400' : 'bg-[#78858a]'}`} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[11px] font-medium text-[#e2edef]">{task.agentRuntime?.agentName || 'JCode worker'}</span>
+                    <span className="block truncate text-[10px] text-[#829398]">{task.lastProgress || task.name}</span>
+                  </span>
+                  <span className={`shrink-0 text-[9px] ${running ? 'text-cyan-300' : waiting || failed ? 'text-amber-300' : 'text-[#829398]'}`}>{statusLabel(task.lastStatus)}</span>
+                </div>
+              )
+            })}
+            {tasks.length > 5 && <div className="text-center text-[10px] text-[#829398]">+{tasks.length - 5} more project runs</div>}
+          </div>
+        ) : (
+          <div className="pb-1 text-center text-[10px] leading-5 text-[#829398]">No project runs yet. Start a project run to see its live execution state here.</div>
+        )}
+      </div>
+
+      <div className="mt-3 flex items-center gap-3 text-[10px] text-[#929a9c]">
+        <span>{active.length} running</span>
+        <span>{queued.length} queued</span>
+        <span>{attention.length} needs attention</span>
+      </div>
+      <p className="mt-2 text-[10px] leading-4 text-[#707d81]">Worker nodes reflect real project-run records. Individual child-agent telemetry will appear when the runtime exposes those events.</p>
+    </section>
+  )
+}
