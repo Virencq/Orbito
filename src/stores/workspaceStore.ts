@@ -130,7 +130,7 @@ export const useWorkspaceStore = create<WorkspaceLibraryState>()(
         const now = Date.now()
         const projects = (bundle.projects || []).map((p) => ({
           id: p.id || id(), name: p.name || 'Imported project', path: p.path,
-          instructions: p.instructions, createdAt: p.createdAt || now, updatedAt: p.updatedAt || now,
+          instructions: p.instructions, swarmMode: p.swarmMode ?? 'automatic', createdAt: p.createdAt || now, updatedAt: p.updatedAt || now,
         }))
         const artifacts = (bundle.artifacts || []).map((a) => ({
           id: a.id || id(), name: a.name || 'Imported artifact', type: a.type,
