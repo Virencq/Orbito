@@ -345,7 +345,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
     options.systemPrompt?.trim() || '',
-    text.trim() !== '/effort swarm'
+    options.executionMode && text.trim() !== '/effort swarm'
       ? 'CODING SWARM POLICY: Use JCode built-in swarm capabilities automatically when the task has independent work that benefits from parallel agents. Keep simple or tightly coupled tasks with one agent. Coordinate and integrate worker results before reporting completion.'
       : '',
     text,
