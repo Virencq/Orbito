@@ -315,10 +315,10 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
 
 const swarmEnabledSessions = new Set<string>()
 
-export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}) {
+export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<{ text: string; error?: string }> {
   // Explicit Always-on mode uses JCode's own swarm command once per ACP session.
   if (options.executionMode === 'swarm' && !swarmEnabledSessions.has(sessionId)) {
-    const activation = await prompt(sessionId, '/effort swarm', { ...options, executionMode: 'automatic', images: undefined })
+    const activation: { text: string; error?: string } = await prompt(sessionId, '/effort swarm', { ...options, executionMode: 'automatic', images: undefined })
     if (activation.error) return activation
     swarmEnabledSessions.add(sessionId)
   }
