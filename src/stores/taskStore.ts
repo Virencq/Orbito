@@ -254,9 +254,15 @@ export const useTaskStore = create<TaskState>()((set, get) => {
       const sessionId = activeProjectRunSessions.get(id)
       const requestId = task?.pendingToolApproval?.requestId
       if (!task || !sessionId || !requestId) return
-      await JCode.sendToolApproval(sessionId, requestId, approved)
       const tasks = get().tasks.map((item) => item.id === id ? { ...item, lastStatus: 'running' as const, pendingToolApproval: undefined, lastProgress: approved ? 'Tool action approved; execution resumed.' : 'Tool action denied; execution resumed without it.' } : item)
       persist(tasks, get().outputs)
+      try {
+        await JCode.sendToolApproval(sessionId, requestId, approved)
+      } catch (error) {
+        const restored = get().tasks.map((item) => item.id === id ? { ...item, lastStatus: 'waiting_for_approval' as const, pendingToolApproval: task.pendingToolApproval, lastProgress: 'Could not send the tool approval response.' } : item)
+        persist(restored, get().outputs)
+        throw error
+      }
     },
 
     respondToProjectRun: async (id, response) => {
