@@ -1,149 +1,86 @@
-# Cowork -> JCode Migration Plan
+# Orbito Runtime and Agent OS Migration Plan
 
-## Phase 1 — Baseline
+## Phase 1 — Product foundation
 
-1. Establish the Cowork Tauri/React application structure.
-2. Preserve the existing independent infrastructure.
-3. Remove Pi from the application dependency graph.
-4. Establish English-only UI resources.
+1. Preserve the existing Tauri 2 / Rust / React application.
+2. Preserve MCP, Skills, permissions, filesystem/workspaces, projects, tasks, sessions, scheduling, artifacts, voice and tests.
+3. Keep JCode ACP as an optional coding adapter.
+4. Establish provider-neutral chat, coding and orchestration interfaces.
+5. Keep all UI resources English-only.
 
-## Phase 2 — Agent abstraction
+## Phase 2 — Direct chat runtime
 
-Create a provider-neutral runtime interface:
+Implement a Rust-managed, streaming provider adapter for ordinary conversation.
 
-- createSession
-- resumeSession
-- prompt
-- cancel
-- events
-- listModels
-- setModel
-- approve
-- reject
+Requirements:
+- OpenAI-compatible chat-completions streaming as the first provider protocol.
+- Secure API-key storage through the OS credential store.
+- Reusable HTTP client and connection pooling.
+- Normalized text, status, completion and error events.
+- Request cancellation and timeouts.
+- Bounded conversation context and selective project context.
+- No JCode process or ACP session for ordinary chat.
+- Clear provider setup errors; never silently fall back to JCode.
 
-Frontend code must use this interface and must not depend directly on Pi or JCode protocol details.
+Acceptance: a configured provider can answer a normal chat prompt with streaming output while tests verify that JCode is not invoked.
 
-## Phase 3 — JCode ACP
+## Phase 3 — Request router
 
-Implement JCodeAgentRuntime.
+Classify work into:
+- Chat: ordinary conversation, explanations, drafting, summaries and lightweight analysis.
+- Coding: repository edits, debugging, terminal and codebase execution.
+- Agent task: delegated multi-step work, background jobs and scheduled execution.
 
-Use the existing installed JCode CLI.
+Start with deterministic rules and explicit user mode selection. Do not call a slow LLM classifier for every message. Provide a visible mode indicator and manual override.
 
-The adapter is responsible for:
+Acceptance: routing tests prove that normal chat selects direct chat and coding requests can select the JCode adapter.
 
-- locating JCode
-- starting ACP
-- maintaining the ACP process
-- session lifecycle
-- NDJSON/ACP message transport
-- event normalization
-- permission requests
-- model/configuration
-- cancellation
-- process restart/error recovery
+## Phase 4 — Coding adapter
 
-Minimum end-to-end milestone:
-
-User prompt -> Tauri -> JCode ACP -> JCode -> streamed event -> UI.
-
-## Phase 4 — UI
-
-Build the three-panel interface.
-
-### Left sidebar
-
-- New Task
-- Search
-- Scheduled
-- Ideas
-- Customize
-- Projects
-- Recents
-- Settings/account
-
-Resizable, collapsible and persistent.
-
-### Center
-
-- task composer
-- active task
-- streamed response
-- tool activity
-- approvals
-- artifacts
-- final result
-
-### Right sidebar
-
-Contextual information:
-
-- project
-- workspace
-- files
-- skills
-- task details
-- model
-- activity
-- artifacts
-- settings
-
-Resizable, collapsible and persistent.
-
-## Phase 5 — Tools
-
-Connect the existing application systems:
-
-- filesystem
-- shell
-- permissions
-- MCP
-- Skills
-- artifacts
-
-All tool activity must be represented through normalized agent events.
-
-## Phase 6 — Projects and history
-
-Persist:
-
-- projects
-- workspaces
-- tasks
-- sessions
-- messages/events
-- artifacts
-- settings
-
-## Phase 7 — Scheduler
-
-Retain and adapt application scheduling so scheduled tasks execute through JCode rather than Pi.
-
-## Phase 8 — Browser
-
-Keep browser functionality modular and independent of the core JCode integration.
-
-Do not introduce Electron.
-
-## Phase 9 — Validation
-
-Validate on Windows 11:
-
-- fresh install
-- JCode discovery
-- ACP startup
-- new session
-- prompt streaming
-- tool execution
+Keep JCode ACP behind a provider-neutral coding interface:
+- create/resume session
+- prompt and streaming events
+- cancel and close
 - permission approval/denial
-- session resume
-- cancellation
-- MCP
-- Skills
-- scheduled tasks
-- project persistence
-- sidebar persistence
-- build/package
+- model/configuration where supported
+- process recovery and diagnostics
+
+Do not remove existing JCode features or require JCode for ordinary chat.
+
+Acceptance: existing coding workflows continue to pass their tests independently of direct chat.
+
+## Phase 5 — Native Orbito agent orchestrator
+
+Build Orbito-owned orchestration:
+- agent registry, roles and organization chart
+- task queue with atomic claims, leases and recovery
+- assignment, delegation, dependencies and result handoff
+- background workers and scheduled heartbeats
+- per-agent memory and controlled shared knowledge
+- agent teaching studio: instructions, files, skills and evaluations
+- model/provider/runtime selection per agent
+- budgets, quotas, approval gates and audit history
+- least-privilege MCP and tool access
+
+Acceptance: multiple agents can execute independent tasks, coordinate dependencies, report outcomes and recover from worker interruption.
+
+## Phase 6 — Unified UI
+
+Expose Chat, Coding and Agent Tasks through one workspace. Show the selected execution mode, live streaming, tool activity, approvals, task status and final artifacts. Allow manual mode override without exposing protocol-specific implementation details.
+
+## Phase 7 — Validation and release
+
+Validate Windows, Linux and macOS where supported:
+- direct chat provider setup and secret storage
+- first-token streaming and connection reuse
+- cancellation, timeout and provider failure
+- context limits and persistence
+- ordinary chat never starts JCode
+- coding mode ACP startup, prompt, streaming, permissions, resume and cancellation
+- agent task assignment, concurrency, dependencies and crash recovery
+- MCP, Skills, scheduler, projects, voice, artifacts and existing data migration
+- TypeScript, Rust, unit, integration and packaged build checks
 
 ## Definition of done
 
-The application is not considered functional until a real prompt is executed by the user's installed JCode CLI through ACP and the streamed result appears in the UI.
+Orbito is not considered migrated until ordinary chat runs directly through a provider without JCode, coding remains available through the adapter, and native orchestration can reliably coordinate multiple agents. Architecture documents alone do not satisfy these acceptance criteria.
