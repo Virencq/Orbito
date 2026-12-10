@@ -8,6 +8,7 @@ import { readProjectInstructionFiles } from '../utils/projectInstructionFiles'
 
 const STORAGE_KEY = 'cowork-scheduled-tasks-v1'
 const OUTPUT_KEY = 'cowork-scheduled-task-outputs-v1'
+const activeProjectRunSessions = new Map<string, string>()
 
 type CreateTaskInput = {
   name: string
@@ -48,6 +49,7 @@ interface TaskState {
   fetchOutput: (id: string) => Promise<TaskOutput[]>
   startProjectRun: (data: { projectId: string; name: string; goal: string; acceptanceCriteria?: string; workspaceDir?: string; swarmMode?: 'automatic' | 'swarm' }) => Promise<ScheduledTask>
   respondToProjectRun: (id: string, response: string) => Promise<void>
+  approveProjectRunTool: (id: string, approved: boolean) => Promise<void>
 }
 
 function loadTasks(): ScheduledTask[] {
@@ -58,10 +60,10 @@ function loadTasks(): ScheduledTask[] {
     let recovered = false
     const recoveredAt = Date.now()
     const normalized = tasks.map((task) => {
-      if (task.lastStatus !== 'running') return task
+      if (task.lastStatus !== 'running' && task.lastStatus !== 'waiting_for_approval') return task
       recovered = true
       return task.runUntilComplete
-        ? { ...task, lastStatus: 'pending' as const, enabled: true, nextRunAt: recoveredAt + 5000, lastError: 'Recovered after Orbito restarted; the project run will resume.' }
+        ? { ...task, lastStatus: 'pending' as const, enabled: true, nextRunAt: recoveredAt + 5000, pendingToolApproval: undefined, lastError: 'Recovered after Orbito restarted; the project run will resume.' }
         : { ...task, lastStatus: 'failed' as const, lastError: task.lastError || 'Interrupted because Orbito closed before the task finished.', lastFinishedAt: recoveredAt }
     })
     if (recovered) {
@@ -115,13 +117,14 @@ function runtimePrompt(task: ScheduledTask, context: string[] = [], projectInstr
   ].filter((part) => part?.trim()).join('\n\n')
 }
 
-async function executeTask(task: ScheduledTask, context: string[] = []): Promise<string> {
+async function executeTask(task: ScheduledTask, context: string[] = [], onApproval?: (request: any, sessionId: string) => void): Promise<string> {
   const instructionFiles = task.workspaceDir ? await readProjectInstructionFiles(task.workspaceDir) : []
   const projectInstructions = instructionFiles.map((file) => '### ' + file.name + '\n' + file.content)
   const session = await JCode.createSession(task.workspaceDir)
   let output = ''
   const unsubscribe = await JCode.subscribeStream(session.id, {
     onText: (_partId, delta) => { output += delta },
+    onToolApproval: (request) => onApproval?.(request, session.id),
   })
 
   try {
@@ -136,6 +139,7 @@ async function executeTask(task: ScheduledTask, context: string[] = []): Promise
     return output || result.text || ''
   } finally {
     unsubscribe()
+    activeProjectRunSessions.delete(task.id)
     await JCode.deleteSession(session.id).catch(() => {})
   }
 }
@@ -244,6 +248,16 @@ export const useTaskStore = create<TaskState>()((set, get) => {
       return task
     },
 
+    approveProjectRunTool: async (id, approved) => {
+      const task = get().tasks.find((item) => item.id === id)
+      const sessionId = activeProjectRunSessions.get(id)
+      const requestId = task?.pendingToolApproval?.requestId
+      if (!task || !sessionId || !requestId) return
+      await JCode.sendToolApproval(sessionId, requestId, approved)
+      const tasks = get().tasks.map((item) => item.id === id ? { ...item, lastStatus: 'running' as const, pendingToolApproval: undefined, lastProgress: approved ? 'Tool action approved; execution resumed.' : 'Tool action denied; execution resumed without it.' } : item)
+      persist(tasks, get().outputs)
+    },
+
     respondToProjectRun: async (id, response) => {
       const current = get().tasks.find((task) => task.id === id)
       if (!current?.runUntilComplete || !response.trim()) return
@@ -295,7 +309,14 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         const priorProjectWork = current.runUntilComplete ? (get().outputs[id] || []).slice(0, 5).reverse().map((output) => output.content) : []
         const linkedTaskWork = (current.contextFrom || []).flatMap((taskId) => get().outputs[taskId] || []).slice(0, 10).map((output) => output.content)
         const context = [...priorProjectWork, ...linkedTaskWork]
-        const content = await executeTask(current, context)
+        const content = await executeTask(current, context, (request, sessionId) => {
+          const requestId = String(request?.requestId ?? request?.id ?? request?.toolCallId ?? '')
+          if (!requestId) return
+          activeProjectRunSessions.set(id, sessionId)
+          const toolName = String(request?.toolName ?? request?.name ?? 'Tool action')
+          const waiting = get().tasks.map((task) => task.id === id ? { ...task, lastStatus: 'waiting_for_approval' as const, nextRunAt: null, pendingToolApproval: { requestId, toolName }, lastProgress: 'Approval required: ' + toolName } : task)
+          persist(waiting, get().outputs)
+        })
         const finished = Date.now()
         const output: TaskOutput = { timestamp: new Date(finished).toISOString(), content: content || '(JCode completed without text output.)' }
         const outputs = { ...get().outputs, [id]: [output, ...(get().outputs[id] || [])].slice(0, 20) }
