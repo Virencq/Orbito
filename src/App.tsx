@@ -7,6 +7,7 @@ import { LeftNav, ResizeHandle } from './components/layout/LeftNav'
 // Keep the primary chat eager, but load secondary workspaces on demand.
 const SettingsModal = lazy(() => import('./components/settings').then((m) => ({ default: m.SettingsModal })))
 const TasksPage = lazy(() => import('./components/tasks').then((m) => ({ default: m.TasksPage })))
+const WorkforcePage = lazy(() => import('./components/workforce/WorkforcePage').then((m) => ({ default: m.WorkforcePage })))
 const ExtensionsPage = lazy(() => import('./components/extensions/ExtensionsPage').then((m) => ({ default: m.ExtensionsPage })))
 const WorkspaceLibraryPage = lazy(() => import('./components/workspace/WorkspaceLibraryPage').then((m) => ({ default: m.WorkspaceLibraryPage })))
 const ProjectsPage = lazy(() => import('./components/workspace/ProjectsPage').then((m) => ({ default: m.ProjectsPage })))
@@ -525,6 +526,7 @@ function App() {
                 </div>
               )}
 
+              {page === 'workforce' && <Suspense fallback={<div className="min-h-0 flex-1" />}><WorkforcePage onOpenTasks={() => navigateToPage('tasks')} /></Suspense>}
               {page === 'tasks' && <Suspense fallback={<div className="min-h-0 flex-1" />}><TasksPage /></Suspense>}
               {page === 'projects' && <Suspense fallback={<div className="min-h-0 flex-1" />}><ProjectsPage
                 onOpenProject={(project) => {
