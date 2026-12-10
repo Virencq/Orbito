@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+export type ProjectSwarmMode = 'automatic' | 'swarm'
+
 export interface CoworkProject {
   id: string
   name: string
@@ -8,6 +10,8 @@ export interface CoworkProject {
   sessionId?: string
   sessionIds?: string[]
   instructions?: string
+  /** automatic lets JCode decide; swarm forces its built-in swarm mode. */
+  swarmMode?: ProjectSwarmMode
   createdAt: number
   updatedAt: number
 }
@@ -72,12 +76,12 @@ export const useWorkspaceStore = create<WorkspaceLibraryState>()(
       pinnedArtifactIds: [],
       addProject: (project) => set((s) => {
         const now = Date.now()
-        return { projects: [...s.projects, { ...project, id: id(), createdAt: now, updatedAt: now }] }
+        return { projects: [...s.projects, { ...project, swarmMode: project.swarmMode ?? 'automatic', id: id(), createdAt: now, updatedAt: now }] }
       }),
       addCodeProject: (project) => {
         const projectId = id()
         const now = Date.now()
-        set((s) => ({ codeProjects: [...s.codeProjects, { ...project, id: projectId, createdAt: now, updatedAt: now }], activeCodeProjectId: projectId }))
+        set((s) => ({ codeProjects: [...s.codeProjects, { ...project, swarmMode: project.swarmMode ?? 'automatic', id: projectId, createdAt: now, updatedAt: now }], activeCodeProjectId: projectId }))
         return projectId
       },
       updateCodeProject: (projectId, updates) => set((s) => ({ codeProjects: s.codeProjects.map((p) => p.id === projectId ? { ...p, ...updates, updatedAt: Date.now() } : p) })),
@@ -85,8 +89,8 @@ export const useWorkspaceStore = create<WorkspaceLibraryState>()(
       setActiveCodeProject: (id) => set({ activeCodeProjectId: id }),
       upsertProject: (project) => set((s) => ({
         projects: s.projects.some((p) => p.id === project.id)
-          ? s.projects.map((p) => p.id === project.id ? project : p)
-          : [...s.projects, project],
+          ? s.projects.map((p) => p.id === project.id ? { ...project, swarmMode: project.swarmMode ?? 'automatic' } : p)
+          : [...s.projects, { ...project, swarmMode: project.swarmMode ?? 'automatic' }],
       })),
       updateProject: (id, updates) => set((s) => ({
         projects: s.projects.map((p) => p.id === id ? { ...p, ...updates, updatedAt: Date.now() } : p),
@@ -124,7 +128,7 @@ export const useWorkspaceStore = create<WorkspaceLibraryState>()(
         const now = Date.now()
         const projects = (bundle.projects || []).map((p) => ({
           id: p.id || id(), name: p.name || 'Imported project', path: p.path,
-          instructions: p.instructions, createdAt: p.createdAt || now, updatedAt: p.updatedAt || now,
+          instructions: p.instructions, swarmMode: p.swarmMode ?? 'automatic', createdAt: p.createdAt || now, updatedAt: p.updatedAt || now,
         }))
         const artifacts = (bundle.artifacts || []).map((a) => ({
           id: a.id || id(), name: a.name || 'Imported artifact', type: a.type,
