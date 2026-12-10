@@ -16,7 +16,8 @@ Use **Run until done** from the project workspace. The run stores the project ID
    - `ORBITO_PROJECT_STATE: BLOCKED` when user input, approval, credentials, or an external dependency is required.
 4. A continuing run is persisted and queued for another cycle. Recent outputs are supplied as context, while the workspace itself remains the source of truth.
 5. A blocked run is surfaced in the project UI. The user can answer and resume it.
-6. A completed run is stopped and its final result is delivered to chat.
+6. Tool permission requests are surfaced with explicit Approve/Deny controls; Orbito never auto-approves them.
+7. A completed run is stopped and its final result is delivered to chat.
 
 ## Recovery and controls
 
