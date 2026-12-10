@@ -2,7 +2,7 @@
 
 ## Product direction
 
-Build Orbito as an independent AI workspace and agent operating system. Do not make Orbito dependent on Paperclip or fork Paperclip. Use proven concepts where useful, but implement Orbito's own runtime, orchestration, governance and UI.
+Build Orbito as an independent AI workspace and agent operating system. Keep project orchestration, governance and UI native to Orbito. Delegate repository-level parallel coding to JCode's built-in swarm through a replaceable coding-runtime adapter; do not duplicate its internal worker coordinator.
 
 Orbito is a cross-platform Tauri 2 desktop application with a React/TypeScript UI and Rust core. Keep the architecture compatible with Windows, Linux and macOS. The application must remain usable as a web app where the existing architecture supports it; native-only capabilities must be isolated behind adapters.
 
