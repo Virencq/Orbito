@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { ArrowLeft, ChevronDown, Clock3, Folder, LockKeyhole, MessageSquare, Pencil, Pin, Plus, Send } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Clock3, Folder, LockKeyhole, MessageSquare, Pencil, Pin, Plus, Send, Users } from 'lucide-react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { useAppStore } from '../../stores'
 import { useWorkspaceStore, type CoworkProject } from '../../stores/workspaceStore'
@@ -113,7 +113,16 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="text-[12px] font-semibold text-[#dedbd4]">JCode</span>
-                    <span className="text-[12px] text-[#89877f]">Default</span>
+                    <select
+                      aria-label="Project swarm mode"
+                      value={activeProject.swarmMode ?? 'automatic'}
+                      onChange={(event) => updateProject(activeProject.id, { swarmMode: event.target.value as 'automatic' | 'swarm' })}
+                      className="max-w-[150px] rounded-md border border-[#454540] bg-[#292926] px-2 py-1 text-[11px] text-[#d8d5ce]"
+                      title="Choose how JCode uses its built-in swarm"
+                    >
+                      <option value="automatic">Swarm: Automatic</option>
+                      <option value="swarm">Swarm: Always on</option>
+                    </select>
                     <button type="submit" disabled={!prompt.trim()} className="grid h-8 w-8 place-items-center rounded-lg bg-[#2e2e2a] text-[#e9e7e2] hover:bg-[#41413b] disabled:opacity-40" title="Start project chat"><Send size={15}/></button>
                   </div>
                 </div>
