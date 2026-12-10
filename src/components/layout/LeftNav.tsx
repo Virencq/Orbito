@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import {
-  Archive, CalendarClock, ChevronRight, FolderKanban, FileCode2, Menu, Plus,
+  Archive, CalendarClock, ChevronRight, FolderKanban, FileCode2, Menu, Plus, Users,
   Search, Settings, Sparkles, X, SlidersHorizontal, MoreHorizontal, Pin, Pencil,
   Trash2, MailOpen, Check,
 } from 'lucide-react'
@@ -181,6 +181,7 @@ export function LeftNav({ width, onWidth, page, onPage, onNew, onSettings, codeM
 
       {!codeMode ? (
         <nav className="px-1.5 space-y-0">
+          <button onClick={() => onPage('workforce')} className="home-nav-row"><span className="inline-flex items-center gap-2"><Users size={14}/>AI Workforce</span></button>
           <button onClick={() => onPage('projects')} className={`home-nav-row ${page === 'projects' ? 'bg-[#f0eeeb] text-[#302c28]' : ''}`}>
             <span className="inline-flex items-center gap-2"><FolderKanban size={14}/>Projects</span>
           </button>
