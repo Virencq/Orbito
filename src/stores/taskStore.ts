@@ -45,7 +45,7 @@ interface TaskState {
   toggleTask: (id: string) => Promise<void>
   triggerRun: (id: string) => Promise<void>
   fetchOutput: (id: string) => Promise<TaskOutput[]>
-  startProjectRun: (data: { projectId: string; name: string; goal: string; acceptanceCriteria?: string; workspaceDir?: string }) => Promise<ScheduledTask>
+  startProjectRun: (data: { projectId: string; name: string; goal: string; acceptanceCriteria?: string; workspaceDir?: string; swarmMode?: 'automatic' | 'swarm' }) => Promise<ScheduledTask>
 }
 
 function loadTasks(): ScheduledTask[] {
@@ -307,7 +307,8 @@ export const useTaskStore = create<TaskState>()((set, get) => {
 
         const liveTask = tasks.find((task) => task.id === id)
         if (liveTask?.deliver === 'chat' && content && (!liveTask.runUntilComplete || liveTask.lastStatus === 'completed' || liveTask.lastStatus === 'waiting_for_approval')) {
-          const sessionId = deliverToChat(liveTask, content)
+          const displayContent = content.replace(/^ORBITO_PROJECT_(?:STATE|PROGRESS):.*$/gim, '').trim()
+          const sessionId = deliverToChat(liveTask, displayContent || content)
           tasks = tasks.map((task) => task.id === id ? { ...task, deliverSessionId: sessionId } : task)
         }
 
