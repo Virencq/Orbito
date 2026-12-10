@@ -8,7 +8,7 @@ Orbito is built with Tauri 2, Rust and React/TypeScript. Its long-term direction
 
 ## Product principles
 
-- **Independent orchestration:** Orbito owns agent creation, task assignment, delegation, scheduling, memory, permissions and audit history. Paperclip is not a dependency and will not be forked.
+- **Independent orchestration:** Orbito owns agent creation, project-level assignment, delegation, scheduling, memory, permissions and audit history. Coding swarms are delegated to JCode's built-in swarm through the coding adapter.
 - **Fast ordinary chat:** Everyday conversations use a direct streaming model-provider adapter. They must not launch JCode CLI.
 - **Optional coding agents:** JCode CLI through ACP remains a coding adapter for repository edits, debugging and terminal-based work.
 - **Pluggable models:** Configure providers and models without coupling the UI to one runtime.
