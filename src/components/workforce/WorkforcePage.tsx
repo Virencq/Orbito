@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Activity, ArrowRight, Bot, CalendarClock, CheckCircle2, CircleDot, Clock3, Plus, Users, X } from 'lucide-react'
 import { useAgentStore } from '../../stores/agentStore'
 import { useTaskStore } from '../../stores/taskStore'
@@ -19,10 +19,22 @@ export function WorkforcePage({ onOpenTasks }: Props) {
   const activeAgentId = useAgentStore((state) => state.activeAgentId)
   const createAgent = useAgentStore((state) => state.createAgent)
   const setActiveAgent = useAgentStore((state) => state.setActiveAgent)
+  const updateAgent = useAgentStore((state) => state.updateAgent)
+  const addMemoryCandidate = useAgentStore((state) => state.addMemoryCandidate)
+  const reviewMemory = useAgentStore((state) => state.reviewMemory)
   const tasks = useTaskStore((state) => state.tasks)
   const [showCreate, setShowCreate] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const selectedAgent = agents.find((agent) => agent.id === activeAgentId) || agents[0]
+  const [trainingRules, setTrainingRules] = useState('')
+  const [trainingIdentity, setTrainingIdentity] = useState('')
+  const [knowledgeDraft, setKnowledgeDraft] = useState('')
+
+  useEffect(() => {
+    setTrainingRules(selectedAgent?.rules || '')
+    setTrainingIdentity(selectedAgent?.identity || '')
+  }, [selectedAgent?.id])
 
   const counts = useMemo(() => ({
     running: tasks.filter((task) => task.lastStatus === 'running').length,
@@ -92,6 +104,48 @@ export function WorkforcePage({ onOpenTasks }: Props) {
               )
             })}
           </div>
+        </section>
+
+        <section className="mt-8 rounded-xl border border-border bg-surface">
+          <div className="border-b border-border px-4 py-3.5">
+            <h2 className="text-sm font-semibold">Teaching studio</h2>
+            <p className="mt-0.5 text-xs text-text-tertiary">Define how the selected agent works and curate its approved knowledge.</p>
+          </div>
+          {selectedAgent ? (
+            <div className="space-y-4 p-4">
+              <div className="text-xs font-medium text-text-secondary">Teaching: {selectedAgent.name}</div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-text-secondary">Agent instructions and operating rules</label>
+                <textarea value={trainingRules} onChange={(event) => setTrainingRules(event.target.value)} rows={5} placeholder="Describe responsibilities, workflow, constraints, quality standards and escalation rules..." className="w-full resize-y rounded-lg border border-border bg-surface-secondary px-3 py-2.5 text-sm leading-5 outline-none focus:border-accent" />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-text-secondary">Identity and role context</label>
+                <textarea value={trainingIdentity} onChange={(event) => setTrainingIdentity(event.target.value)} rows={3} placeholder="Who is this agent, what is its role, and what outcomes is it accountable for?" className="w-full resize-y rounded-lg border border-border bg-surface-secondary px-3 py-2.5 text-sm leading-5 outline-none focus:border-accent" />
+              </div>
+              <div className="flex justify-end">
+                <button onClick={() => updateAgent(selectedAgent.id, { rules: trainingRules, identity: trainingIdentity })} className="rounded-lg bg-accent px-3 py-2 text-xs font-medium text-white hover:opacity-90">Save teaching</button>
+              </div>
+              <div className="border-t border-border pt-4">
+                <div className="text-xs font-semibold">Knowledge review</div>
+                <p className="mt-0.5 text-[11px] text-text-tertiary">Notes stay as candidates until explicitly approved.</p>
+                <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                  <input value={knowledgeDraft} onChange={(event) => setKnowledgeDraft(event.target.value)} placeholder="Add a fact, process note or approved reference..." className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-surface-secondary px-3 text-xs outline-none focus:border-accent" />
+                  <button disabled={!knowledgeDraft.trim()} onClick={() => { addMemoryCandidate(selectedAgent.id, knowledgeDraft, 'agent'); setKnowledgeDraft('') }} className="rounded-lg border border-border px-3 py-2 text-xs font-medium disabled:opacity-40">Add knowledge</button>
+                </div>
+                <div className="mt-3 space-y-2">
+                  {selectedAgent.memories.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 8).map((memory) => (
+                    <div key={memory.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2">
+                      <p className="min-w-0 flex-1 text-xs leading-5 text-text-secondary">{memory.content}</p>
+                      <span className="text-[10px] text-text-tertiary">{memory.status}</span>
+                      {memory.status === 'candidate' && <button onClick={() => reviewMemory(selectedAgent.id, memory.id, 'approved')} className="text-[10px] font-medium text-accent">Approve</button>}
+                      {memory.status === 'candidate' && <button onClick={() => reviewMemory(selectedAgent.id, memory.id, 'rejected')} className="text-[10px] text-text-tertiary">Reject</button>}
+                    </div>
+                  ))}
+                  {selectedAgent.memories.length === 0 && <p className="text-[11px] text-text-tertiary">No knowledge notes added yet.</p>}
+                </div>
+              </div>
+            </div>
+          ) : <div className="p-4 text-xs text-text-tertiary">Create an agent to start teaching it.</div>}
         </section>
 
         <section className="mt-8 rounded-xl border border-border bg-surface">
