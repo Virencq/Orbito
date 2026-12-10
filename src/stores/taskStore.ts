@@ -108,6 +108,7 @@ function runtimePrompt(task: ScheduledTask, context: string[] = [], projectInstr
       'Continue working on this project goal across repeated execution cycles until its acceptance criteria are genuinely satisfied.',
       'Inspect the current repository/workspace state at the start of every cycle. Preserve completed work; do not redo it unnecessarily.',
       'Make concrete changes, run relevant tests or checks, and record what remains. Do not claim completion without evidence.',
+      'Before the control line, emit ORBITO_PROJECT_PROGRESS: followed by one short factual summary of the current state.',
       'At the end of your response, emit exactly one control line: ORBITO_PROJECT_STATE: COMPLETE, ORBITO_PROJECT_STATE: CONTINUE, or ORBITO_PROJECT_STATE: BLOCKED.',
       'Use COMPLETE only when all acceptance criteria are implemented and verified. Use CONTINUE when work remains or verification is incomplete. Use BLOCKED only when a user decision, approval, missing credential, or unavailable dependency is required.',
       task.acceptanceCriteria ? 'Acceptance criteria: ' + task.acceptanceCriteria : 'Derive concrete acceptance criteria from the user goal. If the goal is materially ambiguous, use BLOCKED and ask one concise question.',
