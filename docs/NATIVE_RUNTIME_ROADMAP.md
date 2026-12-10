@@ -1,6 +1,6 @@
 # Native Runtime and Fast Chat Roadmap
 
-Status: architecture approved; first native workforce UI slice committed; runtime migration and orchestration remain incomplete.
+Status: architecture approved; first native workforce UI slice committed; direct runtime migration and native orchestration remain incomplete.
 
 ## Current baseline (verified from repository)
 
@@ -72,17 +72,28 @@ Acceptance: routing tests prove simple conversation never calls JCode and coding
 
 Acceptance: existing coding workflow remains functional while ChatView no longer imports JCode-specific APIs for direct chat.
 
-## Milestone 5 — Native Orbito orchestrator
+## Milestone 5 — Native Orbito orchestrator and automatic assignment
 
-- Task queue with atomic claims, leases and recovery.
-- Agent registry, role/profile, model and runtime selection.
-- Task dependencies, delegation and result handoff.
-- Background worker lifecycle and scheduled heartbeats.
-- Agent-specific memory, shared knowledge with explicit scope.
-- Training/teaching workspace with files, instructions, skills and evaluation.
-- Budgets, permission policy, approvals and execution audit.
+Default: `assignment_mode = "automatic"` for new projects. Manual and approval-before-assignment are explicit overrides.
 
-Acceptance: multiple agents can execute independent tasks, report results and recover safely from worker interruption.
+Implementation sequence:
+1. **Agent registry and eligibility:** derive assignability from lifecycle state, project/org scope, reporting-chain integrity, skills, tool grants, runtime support, capacity and budget. Hard failures exclude an agent; they are not merely ranking penalties.
+2. **Project planner:** turn objective, constraints, deliverables and acceptance criteria into a minimal task graph. Each task has one accountable owner, acceptance criteria, required capabilities, risk, estimate and dependencies. Split only for separate ownership, genuine parallelism, dependencies or independent review.
+3. **Automatic matcher:** rank eligible agents by capability fit, project context, availability, workload, deadline suitability and cost. Record the selection rationale and planner revision.
+4. **Durable assignment dispatch:** persist assignment and an outbox event atomically; deliver idempotent worker wakeups with bounded task context. Assignment is not complete until a worker claim is accepted or the task is visibly queued.
+5. **Safe claims and reassignment:** use atomic task leases and assignment revisions. Reassignment cancels/releases stale queued claims, preserves history, wakes the new owner and prevents old workers from committing stale results.
+6. **Fair scheduler:** enforce per-agent/org concurrency, dependency readiness, priority and queue age. Add aging and reserved recovery capacity to prevent starvation.
+7. **Heartbeat and recovery:** renew leases, detect expired workers, classify retryable versus configuration failures, apply bounded backoff and recover only after checking side effects and task state.
+8. **Governance:** maintain permission scopes, budget ceilings, approvals and audit history. Automatic assignment never bypasses authorization.
+9. **Project controls:** expose active team, assignments, rationale, task dependencies, pin/exclude, per-task override and project-level mode changes. Report missing capabilities instead of fabricating an assignment.
+
+Tests must cover eligibility/lifecycle/org-chain rejection, ranking determinism, idempotent planning/dispatch, dependency blocking, concurrency, fairness/aging, lease expiry, crash recovery, reassignment races, stale worker commits, permission boundaries and audit records.
+
+Acceptance: multiple agents can execute independent tasks, coordinate dependencies, report outcomes and recover safely from worker interruption; a newly created project automatically receives a justified team/assignment plan when qualified agents exist.
+
+## Paperclip extraction reference
+
+The detailed source inspection and translated patterns are documented in [PAPERCLIP_ORCHESTRATION_EXTRACTION.md](PAPERCLIP_ORCHESTRATION_EXTRACTION.md). Orbito adopts the concepts—eligibility gates, minimal task decomposition, durable assignment wakeups, fair queues, leases, heartbeats, safe reassignment and recovery—not Paperclip's server, schema or runtime.
 
 ## Performance requirements
 
