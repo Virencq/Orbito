@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FolderOpen, FileCode2, X, Files, GitBranch, ArrowUpRight, Users, PlayCircle, PauseCircle } from 'lucide-react'
+import { FolderOpen, FileCode2, X, Files, GitBranch, ArrowUpRight, Users, PlayCircle } from 'lucide-react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { FilePreviewPanel } from '../preview/FilePreviewPanel'
 import { FileTree } from './FileTree'
@@ -23,10 +23,12 @@ export function CodeWorkspace() {
   const [showRunPanel, setShowRunPanel] = useState(false)
   const [runGoal, setRunGoal] = useState('')
   const [runCriteria, setRunCriteria] = useState('')
+  const [runResponse, setRunResponse] = useState('')
   const startProjectRun = useTaskStore((s) => s.startProjectRun)
   const projectRuns = useTaskStore((s) => s.tasks.filter((task) => task.projectId === activeCodeProjectId && task.runUntilComplete))
   const toggleTask = useTaskStore((s) => s.toggleTask)
-  const activeProjectRun = projectRuns.find((task) => task.enabled || task.lastStatus === 'waiting_for_approval') || projectRuns[0]
+  const respondToProjectRun = useTaskStore((s) => s.respondToProjectRun)
+  const activeProjectRun = [...projectRuns].reverse().find((task) => task.enabled || task.lastStatus === 'waiting_for_approval') || [...projectRuns].reverse()[0]
 
   useEffect(() => {
     if (!activeCodeProject) return
@@ -92,7 +94,7 @@ export function CodeWorkspace() {
               </select>
             </label>
             {activeProjectRun && <span className="max-w-[150px] truncate text-[10px] text-[#81786f]" title={activeProjectRun.lastProgress || activeProjectRun.lastStatus}>{activeProjectRun.lastStatus === 'running' ? 'Working' : activeProjectRun.lastStatus === 'pending' ? 'Queued' : activeProjectRun.lastStatus === 'completed' ? 'Completed' : activeProjectRun.lastStatus === 'waiting_for_approval' ? 'Needs input' : activeProjectRun.lastStatus} · {activeProjectRun.continuationAttempts || 0}</span>}
-            {activeProjectRun && activeProjectRun.lastStatus !== 'completed' && <button onClick={() => void toggleTask(activeProjectRun.id)} className="h-8 rounded-md border border-[#e2ddd7] bg-white px-2 text-[10px] text-[#403a34]">{activeProjectRun.enabled ? 'Pause run' : 'Resume run'}</button>}
+            {activeProjectRun && activeProjectRun.lastStatus !== 'completed' && activeProjectRun.lastStatus !== 'waiting_for_approval' && <button onClick={() => void toggleTask(activeProjectRun.id)} className="h-8 rounded-md border border-[#e2ddd7] bg-white px-2 text-[10px] text-[#403a34]">{activeProjectRun.enabled ? 'Pause run' : 'Resume run'}</button>}
             <button onClick={() => setShowRunPanel((value) => !value)} className="h-8 rounded-md border border-[#d8c5b5] bg-[#f8f1eb] px-2.5 text-[11px] text-[#9b562f] flex items-center gap-1.5"><PlayCircle size={13}/>Run until done</button>
             </>
           )}
@@ -121,6 +123,7 @@ export function CodeWorkspace() {
           <p className="mb-3 text-[11px] text-[#81786f]">Orbito will resume this project after each execution cycle until its completion criteria are verified, or it needs your input.</p>
           <textarea value={runGoal} onChange={(event) => setRunGoal(event.target.value)} rows={4} placeholder="Describe the project outcome..." className="w-full resize-y rounded-lg border border-[#e2ddd7] p-3 text-[12px] text-[#302c28] outline-none focus:border-[#c69a7b]"/>
           <input value={runCriteria} onChange={(event) => setRunCriteria(event.target.value)} placeholder="Optional acceptance criteria" className="mt-2 w-full rounded-lg border border-[#e2ddd7] px-3 py-2 text-[11px] text-[#302c28] outline-none focus:border-[#c69a7b]"/>
+          {activeProjectRun?.lastStatus === 'waiting_for_approval' && <div className="mt-3 border-t border-[#eee9e4] pt-3"><p className="mb-2 text-[11px] text-[#81786f]">The project is waiting for your answer.</p><input value={runResponse} onChange={(event) => setRunResponse(event.target.value)} placeholder="Answer the agent's question..." className="w-full rounded-lg border border-[#e2ddd7] px-3 py-2 text-[11px] text-[#302c28]"/><div className="mt-2 flex justify-end"><button disabled={!runResponse.trim()} onClick={() => { void respondToProjectRun(activeProjectRun.id, runResponse); setRunResponse(''); setShowRunPanel(false) }} className="rounded-lg bg-[#302c28] px-3 py-2 text-[11px] text-white disabled:opacity-40">Send and resume</button></div></div>}
           <div className="mt-3 flex justify-end"><button disabled={!runGoal.trim()} onClick={async () => { await startProjectRun({ projectId: activeCodeProject.id, name: activeCodeProject.name, goal: runGoal.trim(), acceptanceCriteria: runCriteria.trim(), workspaceDir: activeCodeProject.path, swarmMode: activeCodeProject.swarmMode ?? 'automatic' }); setRunGoal(''); setRunCriteria(''); setShowRunPanel(false) }} className="rounded-lg bg-[#302c28] px-3 py-2 text-[11px] text-white disabled:opacity-40">Start persistent run</button></div>
         </div>
       )}
