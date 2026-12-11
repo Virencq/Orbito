@@ -66,7 +66,15 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
   const sessionId = useAppStore((s) => codeMode ? s.codeActiveSessionId : s.activeSessionId)
   const codeDir = useAppStore((s) => s.codeWorkspaceDir)
   const liveChat = useAppStore((s) => !!(sessionId && s.streamingMessage[sessionId]?.isStreaming))
-  const workers = useAppStore(useShallow((s) => (sessionId ? s.streamingMessage[sessionId]?.parts ?? [] : []).filter((part): part is ToolPart => part.type === 'tool' && isNativeSubagent(part))))
+  const workers = useAppStore(useShallow((s) => {
+    if (!sessionId) return []
+    const stream = s.streamingMessage[sessionId]
+    const messages = s.sessionMessages[sessionId] ?? []
+    // Keep the last turn's real roster after the streaming record is committed.
+    const latest = messages[messages.length - 1]
+    const parts = stream ? stream.parts : latest?.info.role === 'assistant' ? latest.parts : []
+    return parts.filter((part): part is ToolPart => part.type === 'tool' && isNativeSubagent(part))
+  }))
   const tasks = useTaskStore((s) => s.tasks)
   const projects = useWorkspaceStore((s) => s.projects)
   const codeProjects = useWorkspaceStore((s) => s.codeProjects)
