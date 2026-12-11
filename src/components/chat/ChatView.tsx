@@ -200,7 +200,9 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         if (!sm) return
         const previous = sm.parts.find((part) => part.type === 'tool' && part.id === id)
         const update = result as { status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: unknown }
-        const progress = update?.content?.map((item) => item.content?.text || item.text || '').filter(Boolean).join('\n')
+        const progress = Array.isArray(update?.content)
+          ? update.content.map((item) => item?.content?.text || item?.text || '').filter(Boolean).join('\n')
+          : undefined
         const state = update?.status === 'failed' || update?.status === 'cancelled'
           ? { status: 'error', error: progress || update.status }
           : update?.status === 'completed'
