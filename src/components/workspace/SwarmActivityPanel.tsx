@@ -1,9 +1,9 @@
 import type { ScheduledTask } from '../../types/task'
 import type { ToolPart } from '../../types'
 
-/** cnjack/jcode ACP supplies the subagent tool arguments as rawInput. */
+/** Identify actual ACP roster events and legacy delegated tool calls. */
 export function isNativeSubagent(part: ToolPart): boolean {
-  if (['subagent', 'run_subagent', 'delegate_task', 'delegate_parallel'].includes(part.tool) || part.name === 'Run subagent') return true
+  if (['swarm_worker', 'subagent', 'run_subagent', 'delegate_task', 'delegate_parallel'].includes(part.tool) || part.name === 'Run subagent') return true
   const args = part.args as { name?: unknown; prompt?: unknown; description?: unknown; agent_type?: unknown } | undefined
   return typeof args?.name === 'string' && typeof args?.prompt === 'string' && (typeof args?.description === 'string' || typeof args?.agent_type === 'string')
 }
@@ -32,7 +32,7 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers = [] }: Sw
   const queued = tasks.filter((task) => task.lastStatus === 'pending')
   const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
   const hasActivity = tasks.length > 0 || liveChat || workers.length > 0
-  const isActive = liveChat || active.length > 0 || workers.some((worker) => worker.state.status === 'running')
+  const isActive = liveChat || active.length > 0
 
   return (
     <section className="border-b border-[#33332f] px-5 py-4" aria-label="Swarm activity">
@@ -59,14 +59,14 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers = [] }: Sw
           <div className="space-y-2">
             {liveChat && <div className="flex items-center gap-2 rounded-lg border border-cyan-400/20 bg-cyan-400/5 px-2.5 py-2"><span className="h-2 w-2 shrink-0 rounded-full bg-cyan-300 motion-safe:animate-pulse"/><div className="min-w-0 flex-1"><div className="text-[11px] font-medium text-[#e2edef]">Live JCode session</div><div className="text-[10px] text-[#829398]">Processing project request</div></div></div>}
             {workers.slice(0, 8).map((worker) => {
-              const args = worker.args as { name?: string; description?: string; run_in_background?: boolean } | undefined
+              const args = worker.args as { name?: string; description?: string; run_in_background?: boolean; rosterState?: string; stopReason?: string } | undefined
               const running = worker.state.status === 'running'
               const queued = worker.state.status === 'pending'
               const failed = worker.state.status === 'error'
               const submitted = worker.state.status === 'completed' && args?.run_in_background
-              const label = running ? 'Running' : queued ? 'Queued' : failed ? 'Failed' : submitted ? 'Dispatched' : 'Completed'
+              const label = args?.stopReason === 'cancelled' ? 'Stopped' : args?.rosterState === 'requires_action' ? 'Needs action' : running ? (liveChat ? 'Running' : 'Last seen running') : failed ? 'Failed' : args?.rosterState === 'idle' && !args.stopReason ? 'Idle' : args?.rosterState === 'unknown' ? 'Unknown' : queued ? 'Queued' : submitted ? 'Dispatched' : 'Completed'
               return <div key={worker.id} className="relative flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.025] px-2.5 py-2">
-                <span className={`h-7 w-7 shrink-0 grid place-items-center rounded-full border ${running ? 'border-cyan-300/50 bg-cyan-300/10' : 'border-[#465257]'}`}><span className={`h-2 w-2 rounded-full ${running ? 'bg-cyan-300 motion-safe:animate-pulse' : failed ? 'bg-red-400' : queued || submitted ? 'bg-[#78858a]' : 'bg-emerald-400'}`}/></span>
+                <span className={`h-7 w-7 shrink-0 grid place-items-center rounded-full border ${running ? 'border-cyan-300/50 bg-cyan-300/10' : 'border-[#465257]'}`}><span className={`h-2 w-2 rounded-full ${running && liveChat ? 'bg-cyan-300 motion-safe:animate-pulse' : failed ? 'bg-red-400' : queued || submitted ? 'bg-[#78858a]' : 'bg-emerald-400'}`}/></span>
                 <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-medium text-[#e2edef]">{args?.name || worker.name || 'JCode subagent'}</span><span className="block truncate text-[10px] text-[#829398]">{typeof worker.result === 'string' ? worker.result : args?.description || 'Delegated task'}</span></span>
                 <span className="text-[9px] text-[#a7bdc4]">{label}</span>
               </div>
@@ -96,12 +96,12 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers = [] }: Sw
       </div>
 
       <div className="mt-3 flex items-center gap-3 text-[10px] text-[#929a9c]">
-        <span>{workers.filter((worker) => worker.state.status === 'running').length} workers</span>
+        <span>{workers.length} workers · {liveChat ? workers.filter((worker) => worker.state.status === 'running').length : 0} live</span>
         <span>{active.length} background runs</span>
         <span>{queued.length} queued</span>
         <span>{attention.length} needs attention</span>
       </div>
-      <p className="mt-2 text-[10px] leading-4 text-[#707d81]">Worker nodes reflect JCode ACP delegation events. Background runs are shown separately; asynchronous workers are marked dispatched until further status is available.</p>
+      <p className="mt-2 text-[10px] leading-4 text-[#707d81]">Worker nodes reflect JCode ACP roster events. After a turn, the panel retains the last observed status; background runs are separate.</p>
     </section>
   )
 }
