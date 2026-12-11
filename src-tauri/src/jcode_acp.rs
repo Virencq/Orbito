@@ -261,7 +261,7 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
     send_rpc(&stdin, 1, "initialize", json!({
         "protocolVersion": 1,
         "clientInfo": {"name":"Orbito","version":"0.1.0"},
-        "clientCapabilities": {}
+        "clientCapabilities": {"subagents": {}}
     }))?;
     let _ = read_until_response(&response_rx, 1)?;
     eprintln!("[Orbito ACP] initialize ready in {} ms", started.elapsed().as_millis());
