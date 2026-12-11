@@ -428,6 +428,29 @@ pub fn shutdown_all(state: &JCodeState) {
     }
 }
 
+/// Run the local CLI version without opening an ACP session or calling the model.
+#[tauri::command]
+pub async fn jcode_version() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let executable = find_jcode()?;
+        let mut command = Command::new(executable);
+        configure_no_console(&mut command);
+        let output = command.arg("--version")
+            .stdin(Stdio::null()).output()
+            .map_err(|e| format!("Unable to run JCode version command: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("JCode --version exited with {}", output.status));
+        }
+        let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if version.is_empty() {
+            return Err("JCode --version returned no output.".to_string());
+        }
+        Ok(version)
+    })
+    .await
+    .map_err(|e| format!("JCode version task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn jcode_status() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(|| {
