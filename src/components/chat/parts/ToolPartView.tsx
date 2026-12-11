@@ -23,6 +23,7 @@ export function ToolPartView({ part }: ToolPartViewProps) {
   const output = formatOutput(state?.output || state?.error)
   const isError = !!state?.error || state?.status === 'error'
   const isRunning = state?.status === 'running'
+  const isPending = state?.status === 'pending'
 
   return (
     <div className="my-px group/disclosure">
@@ -32,7 +33,9 @@ export function ToolPartView({ part }: ToolPartViewProps) {
       >
         {/* Status icon — compact */}
         <span className="shrink-0 w-4 h-4 flex items-center justify-center">
-          {isRunning ? (
+          {isPending ? (
+            <span className="w-2 h-2 rounded-full bg-text-tertiary" />
+          ) : isRunning ? (
             <span className="w-3 h-3 rounded-full border-2 border-accent/40 border-t-accent animate-spin" />
           ) : isError ? (
             <XCircle size={14} className="text-red-500" strokeWidth={2} />
@@ -47,7 +50,7 @@ export function ToolPartView({ part }: ToolPartViewProps) {
             {toolName}
           </span>
           <span className={`shrink-0 text-[9px] font-medium ${isRunning ? 'text-accent/60' : isError ? 'text-red-500/60' : 'text-green-500/60'}`}>
-            {isRunning ? '…' : isError ? 'failed' : 'done'}
+            {isPending ? 'queued' : isRunning ? '…' : isError ? 'failed' : 'done'}
           </span>
         </span>
 
