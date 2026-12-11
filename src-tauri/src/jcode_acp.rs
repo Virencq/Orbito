@@ -239,7 +239,17 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
     let mut command = Command::new(executable);
     configure_no_console(&mut command);
     command.arg("acp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    if let Some(dir) = workspace_dir.as_deref() { command.current_dir(dir); }
+    // A session with no project must not inherit the GUI process's cwd.
+    // The latter can point to the previous project or the app installation folder.
+    let cwd = match workspace_dir.as_deref().filter(|dir| !dir.trim().is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_dir())
+            .unwrap_or_else(std::env::temp_dir),
+    };
+    command.current_dir(&cwd);
     let child = command.spawn().map_err(|e| format!("Failed to start JCode ACP: {e}"))?;
     let mut child_guard = ChildKillGuard(Some(child));
     let child = child_guard.0.as_mut().ok_or("JCode ACP process unavailable")?;
@@ -254,8 +264,7 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
     }))?;
     let _ = read_until_response(&response_rx, 1)?;
 
-    let cwd = workspace_dir.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default().to_string_lossy().to_string());
-    send_rpc(&stdin, 2, "session/new", json!({"cwd": cwd}))?;
+    send_rpc(&stdin, 2, "session/new", json!({"cwd": cwd.to_string_lossy()}))?;
     let result = read_until_response(&response_rx, 2)?;
     let session_id = result.get("sessionId").and_then(Value::as_str).ok_or_else(|| format!("JCode ACP did not return sessionId: {result}"))?.to_string();
 
