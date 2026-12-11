@@ -235,6 +235,7 @@ pub async fn jcode_start_session(app: AppHandle, state: State<'_, JCodeState>, w
 }
 
 fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, SessionProcess>>>, workspace_dir: Option<String>) -> Result<String, String> {
+    let started = Instant::now();
     let executable = find_jcode()?;
     let mut command = Command::new(executable);
     configure_no_console(&mut command);
@@ -263,9 +264,12 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
         "clientCapabilities": {}
     }))?;
     let _ = read_until_response(&response_rx, 1)?;
+    eprintln!("[Orbito ACP] initialize ready in {} ms", started.elapsed().as_millis());
+    let session_started = Instant::now();
 
     send_rpc(&stdin, 2, "session/new", json!({"cwd": cwd.to_string_lossy()}))?;
     let result = read_until_response(&response_rx, 2)?;
+    eprintln!("[Orbito ACP] session/new ready in {} ms; total {} ms", session_started.elapsed().as_millis(), started.elapsed().as_millis());
     let session_id = result.get("sessionId").and_then(Value::as_str).ok_or_else(|| format!("JCode ACP did not return sessionId: {result}"))?.to_string();
 
     let mut sessions = state.lock().map_err(|e| e.to_string())?;
