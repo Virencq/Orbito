@@ -182,7 +182,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           } as any)
         }
       },
-      onToolCall: (id, name, args) => {
+      onToolCall: (id, name, args, status) => {
         flushPendingText(sid)
         console.log('[Orbito] Tool call:', name, id)
         usePetStore.getState().onWorking()
@@ -190,7 +190,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         if (!sm) return
         useAppStore.getState().updateStreamingPart(sid, id, {
           id, type: 'tool', name, args, callID: id,
-          tool: name, state: { status: 'running' as const },
+          tool: name, state: { status: status === 'pending' ? 'pending' : 'running' },
           sessionID: sid, messageID: sm.messageID,
         } as any)
       },
@@ -198,9 +198,23 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         flushPendingText(sid)
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
+        const previous = sm.parts.find((part) => part.type === 'tool' && part.id === id)
+        const update = result as { status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: unknown }
+        const progress = update?.content?.map((item) => item.content?.text || item.text || '').filter(Boolean).join('\n')
+        const state = update?.status === 'failed' || update?.status === 'cancelled'
+          ? { status: 'error', error: progress || update.status }
+          : update?.status === 'completed'
+            ? { status: 'completed', output: progress || JSON.stringify(update.rawOutput ?? '') }
+            : update?.status === 'pending'
+              ? { status: 'pending' }
+              : update?.status === 'in_progress'
+                ? { status: 'running' }
+                : previous?.type === 'tool' ? previous.state : { status: 'running' }
         useAppStore.getState().updateStreamingPart(sid, id, {
-          id, type: 'tool', name, tool: name, callID: id,
-          state: { status: 'completed' as const, output: JSON.stringify((result as any)?.content?.[0]?.text || result) },
+          ...(previous?.type === 'tool' ? previous : {}),
+          id, type: 'tool', name: previous?.type === 'tool' ? previous.name : name,
+          tool: previous?.type === 'tool' ? previous.tool : name, callID: id,
+          state, result: progress || (previous?.type === 'tool' ? previous.result : undefined),
           sessionID: sid, messageID: sm.messageID,
         } as any)
       },
