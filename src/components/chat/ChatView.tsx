@@ -21,7 +21,7 @@ import {
 } from '../../utils/voiceConversation'
 import type { KiloMessage } from '../../types'
 import { motion, AnimatePresence } from 'framer-motion'
-import { assembleAgentSystemPrompt } from '../../utils/agentPrompt'
+import { assembleAgentSystemPrompt, createAgentProfile } from '../../utils/agentPrompt'
 import { buildWorkspacePromptContext } from '../../utils/workspacePromptContext'
 import { readProjectInstructionFiles } from '../../utils/projectInstructionFiles'
 import {
@@ -416,8 +416,27 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
 
       usePetStore.getState().onThinking()
 
+      // The stock assistant adds no synthetic persona to ordinary JCode chat.
+      // Explicit user profiles, custom agents, named skills and voice retain their context.
+      const stockProfile = createAgentProfile(
+        'Cowork Assistant',
+        'General-purpose AI assistant for workspace tasks, coding, research, and automation.',
+      )
+      const stockAgent = !activeAgent || (
+        activeAgent.id === 'agent_default' &&
+        activeAgent.identity === stockProfile.identity &&
+        activeAgent.soul === stockProfile.soul &&
+        activeAgent.rules === 'Use available tools when needed. Ask before destructive actions.' &&
+        activeAgent.instructions === 'You are a helpful assistant. Use available tools when needed.' &&
+        !activeAgent.memory?.trim() && !activeAgent.memories?.length &&
+        activeAgent.conversationMode === stockProfile.conversationMode
+      )
+      const directInput = workspaceMode === 'cowork' && !activeProject &&
+        !workspaceDir && stockAgent && !agentStore.userProfile?.trim() &&
+        !agentSkillsBlock && !getVoiceConversation().active
+
       const agentSystemPrompt = assembleAgentRuntimePrompt(
-        activeAgent
+        activeAgent && !directInput
           ? assembleAgentSystemPrompt(activeAgent, {
             userProfile: agentStore.userProfile,
             voice: getVoiceConversation().active,
@@ -428,6 +447,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       )
 
       const promptOptions = {
+        directInput,
         systemPrompt: agentSystemPrompt,
         workspaceDir: workspaceDir ?? undefined,
         workspaceRoots: activeAgent?.workspaceRoots || [],
