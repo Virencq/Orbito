@@ -495,6 +495,8 @@ function App() {
       state.deleteSession(currentId)
     }
     setActiveSession(null)
+    setQueuedProjectPrompt(null)
+    setSelectedProject(null)
     // A global New chat must not inherit a previously opened folder as JCode's
     // working directory. Project-specific chats set this explicitly in their
     // project action handlers.
@@ -585,6 +587,8 @@ function App() {
                   navigateToPage('chat')
                 }}
                 onOpenSession={(sessionId) => {
+                  const project = useWorkspaceStore.getState().projects.find((item) => item.id === selectedProject.id)
+                  if (project) useWorkspaceStore.getState().updateProject(project.id, { sessionId, sessionIds: [...new Set([...(project.sessionIds || []), ...(project.sessionId ? [project.sessionId] : []), sessionId])] })
                   if (selectedProject.path) setWorkspaceDir(selectedProject.path)
                   setActiveSession(sessionId)
                   void useAppStore.getState().loadMessages(sessionId)
