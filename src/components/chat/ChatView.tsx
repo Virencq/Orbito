@@ -290,6 +290,22 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         updateSessionTitle(sid, content.slice(0, 40) + (content.length > 40 ? '...' : ''))
       }
 
+      // Version diagnostics are local CLI commands, not model prompts. Keep them
+      // independent of project context, ACP initialization and swarm orchestration.
+      if (!images?.length && /^(?:jcode\s+(?:version|--version|-v)|\/jcode\s+version)$/i.test(content.trim())) {
+        const messageId = 'jcode-version-' + Date.now()
+        try {
+          const version = await JCode.version()
+          addMessage(sid, {
+            info: { id: messageId, sessionID: sid, role: 'assistant', time: { created: Date.now() } },
+            parts: [{ id: messageId + '-text', type: 'text', text: version, sessionID: sid, messageID: messageId }],
+          })
+        } catch (error) {
+          setError(error instanceof Error ? error.message : String(error))
+        }
+        return
+      }
+
       // JCode owns MCP configuration and tool execution. Do not synchronize
       // Orbito's MCP store on every prompt; that adds startup latency and creates
       // a second source of truth.
