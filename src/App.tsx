@@ -3,6 +3,8 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { ChevronRight, FolderKanban, History, Lightbulb, Menu, Plus, Settings, X, Pencil, Columns2, ArrowLeft, ArrowRight } from 'lucide-react'
 import { ChatView } from './components/chat'
 import { LeftNav, ResizeHandle } from './components/layout/LeftNav'
+import { SwarmActivityPanel } from './components/workspace/SwarmActivityPanel'
+import { useTaskStore } from './stores/taskStore'
 
 // Keep the primary chat eager, but load secondary workspaces on demand.
 const SettingsModal = lazy(() => import('./components/settings').then((m) => ({ default: m.SettingsModal })))
@@ -59,7 +61,10 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
   onAddScheduled: () => void
   codeMode: boolean
 }) {
-  const workspaceDir = useAppStore((s) => codeMode ? s.codeWorkspaceDir : s.workspaceDir)
+  const sessionId = useAppStore((s) => codeMode ? s.codeActiveSessionId : s.activeSessionId)
+  const codeDir = useAppStore((s) => s.codeWorkspaceDir)
+  const liveChat = useAppStore((s) => !!(sessionId && s.streamingMessage[sessionId]?.isStreaming))
+  const tasks = useTaskStore((s) => s.tasks)
   const projects = useWorkspaceStore((s) => s.projects)
   const codeProjects = useWorkspaceStore((s) => s.codeProjects)
   const activeCodeProjectId = useWorkspaceStore((s) => s.activeCodeProjectId)
@@ -67,7 +72,9 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
   const updateCodeProject = useWorkspaceStore((s) => s.updateCodeProject)
   const project = codeMode
     ? codeProjects.find((p) => p.id === activeCodeProjectId)
-    : projects.find((p) => p.path && workspaceDir && projectPathsEqual(p.path, workspaceDir))
+    : projects.find((p) => !!sessionId && (p.sessionId === sessionId || p.sessionIds?.includes(sessionId)))
+  const workspaceDir = project?.path ?? (codeMode ? codeDir : null)
+  const projectRuns = project ? tasks.filter((task) => task.runUntilComplete && (task.projectId === project.id || (!task.projectId && !!project.path && !!task.workspaceDir && projectPathsEqual(project.path, task.workspaceDir)))) : []
   const [editingInstructions, setEditingInstructions] = useState(false)
   const [draftInstructions, setDraftInstructions] = useState(project?.instructions || '')
   const [instructionFiles, setInstructionFiles] = useState<ProjectInstructionFile[]>([])
@@ -134,6 +141,8 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
         <button onClick={onClose} className="h-7 w-7 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary" title="Close panel"><X size={16}/></button>
       </div>
 
+      {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} />}
+      {project && <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2"><span className="text-[11px] text-text-secondary">Swarm mode</span><select aria-label="Project swarm mode" className="text-[11px] bg-surface-secondary border border-border rounded-md px-2 py-1" value={project.swarmMode ?? 'automatic'} onChange={(e) => { const swarmMode = e.target.value as 'automatic' | 'swarm'; if (codeMode) updateCodeProject(project.id, { swarmMode }); else updateProject(project.id, { swarmMode }) }}><option value="automatic">Automatic</option><option value="swarm">Always on</option></select></div>}
       <section className="border-b border-border">
         <div className="px-3 py-2.5 flex items-center justify-between gap-2">
           <div className="min-w-0">
@@ -275,7 +284,7 @@ function App() {
   const workspaceDir = useAppStore((s) => s.workspaceDir)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const activeCodeProjectId = useWorkspaceStore((s) => s.activeCodeProjectId)
-  const activeSessionMessageCount = useAppStore((s) => activeSessionId ? (s.sessionMessages[activeSessionId]?.length ?? 0) : 0)
+  const activeCoworkProject = useWorkspaceStore((s) => !!activeSessionId && s.projects.some((p) => p.sessionId === activeSessionId || p.sessionIds?.includes(activeSessionId)))
   const [page, setPage] = useState<Page>('chat')
   const [selectedProject, setSelectedProject] = useState<CoworkProject | null>(null)
   const [queuedProjectPrompt, setQueuedProjectPrompt] = useState<{ id: string; text: string } | null>(null)
@@ -556,6 +565,7 @@ function App() {
                   if (project.path) setWorkspaceDir(project.path)
                   setActiveSession(sessionId)
                   setQueuedProjectPrompt(null)
+                  setRightOpen(true)
                   navigateToPage('chat')
                 }}
               /></Suspense>}
@@ -568,12 +578,14 @@ function App() {
                   if (selectedProject.path) setWorkspaceDir(selectedProject.path)
                   setActiveSession(sessionId)
                   setQueuedProjectPrompt({ id: `${Date.now()}-${sessionId}`, text: prompt })
+                  setRightOpen(true)
                   navigateToPage('chat')
                 }}
                 onOpenSession={(sessionId) => {
                   if (selectedProject.path) setWorkspaceDir(selectedProject.path)
                   setActiveSession(sessionId)
                   void useAppStore.getState().loadMessages(sessionId)
+                  setRightOpen(true)
                   navigateToPage('chat')
                 }}
                 onOpenScheduled={() => navigateToPage('tasks')}
@@ -594,11 +606,11 @@ function App() {
                 navigateToPage('chat')
               }} /></Suspense>}
             </div>
-            {page === 'chat' && rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && !!activeSessionId && activeSessionMessageCount > 0)) && <RightPanel width={rightWidth} onWidth={setRightWidth} onClose={() => setRightOpen(false)} onAddScheduled={() => navigateToPage('tasks')} codeMode={codeMode} />}
+            {page === 'chat' && rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && activeCoworkProject)) && <RightPanel width={rightWidth} onWidth={setRightWidth} onClose={() => setRightOpen(false)} onAddScheduled={() => navigateToPage('tasks')} codeMode={codeMode} />}
           </div>
         </main>
       </div>
-      {page === 'chat' && !rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && !!activeSessionId && activeSessionMessageCount > 0)) && (
+      {page === 'chat' && !rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && activeCoworkProject)) && (
         <button onClick={() => setRightOpen(true)} className="fixed right-4 top-14 z-40 h-9 w-9 rounded-lg border border-border bg-surface shadow-sm grid place-items-center text-text-secondary"><ChevronRight size={16}/></button>
       )}
       {showSettings && (
