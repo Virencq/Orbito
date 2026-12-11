@@ -1,9 +1,18 @@
 import type { ScheduledTask } from '../../types/task'
+import type { ToolPart } from '../../types'
+
+/** cnjack/jcode ACP supplies the subagent tool arguments as rawInput. */
+export function isNativeSubagent(part: ToolPart): boolean {
+  if (['subagent', 'run_subagent', 'delegate_task', 'delegate_parallel'].includes(part.tool) || part.name === 'Run subagent') return true
+  const args = part.args as { name?: unknown; prompt?: unknown; description?: unknown; agent_type?: unknown } | undefined
+  return typeof args?.name === 'string' && typeof args?.prompt === 'string' && (typeof args?.description === 'string' || typeof args?.agent_type === 'string')
+}
 
 interface SwarmActivityPanelProps {
   tasks: ScheduledTask[]
   /** Real foreground ACP chat activity; not a claim that child agents exist. */
   liveChat?: boolean
+  workers?: ToolPart[]
 }
 
 function statusLabel(status: ScheduledTask['lastStatus']): string {
@@ -18,7 +27,7 @@ function statusLabel(status: ScheduledTask['lastStatus']): string {
 }
 
 /** Lightweight project-run topology. It only renders workers represented by real task records. */
-export function SwarmActivityPanel({ tasks, liveChat = false }: SwarmActivityPanelProps) {
+export function SwarmActivityPanel({ tasks, liveChat = false, workers = [] }: SwarmActivityPanelProps) {
   const active = tasks.filter((task) => task.lastStatus === 'running')
   const queued = tasks.filter((task) => task.lastStatus === 'pending')
   const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
@@ -38,7 +47,7 @@ export function SwarmActivityPanel({ tasks, liveChat = false }: SwarmActivityPan
       <div className="relative overflow-hidden rounded-xl border border-[#303b40] bg-[radial-gradient(ellipse_at_top,rgba(34,211,238,.08),transparent_65%),#171c1e] p-3">
         <div className="relative mx-auto flex w-full flex-col items-center">
           <div className={`relative z-10 flex h-12 w-12 items-center justify-center rounded-full border ${isActive ? 'border-cyan-300/60 shadow-[0_0_18px_rgba(34,211,238,.16)]' : 'border-[#465257]'} bg-[#1d292d]`}>
-            <span className={`absolute inset-1 rounded-full border border-cyan-300/20 ${isActive ? 'animate-pulse' : ''}`} />
+            <span className={`absolute inset-1 rounded-full border border-cyan-300/20 ${isActive ? 'motion-safe:animate-pulse' : ''}`} />
             <span className="text-[10px] font-semibold tracking-widest text-cyan-200">OR</span>
           </div>
           <div className="mt-2 text-[11px] font-medium text-[#e2edef]">Project coordinator</div>
@@ -49,6 +58,19 @@ export function SwarmActivityPanel({ tasks, liveChat = false }: SwarmActivityPan
         {hasActivity ? (
           <div className="space-y-2">
             {liveChat && <div className="flex items-center gap-2 rounded-lg border border-cyan-400/20 bg-cyan-400/5 px-2.5 py-2"><span className="h-2 w-2 shrink-0 rounded-full bg-cyan-300 motion-safe:animate-pulse"/><div className="min-w-0 flex-1"><div className="text-[11px] font-medium text-[#e2edef]">Live JCode session</div><div className="text-[10px] text-[#829398]">Processing project request</div></div></div>}
+            {workers.slice(0, 8).map((worker) => {
+              const args = worker.args as { name?: string; description?: string; run_in_background?: boolean } | undefined
+              const running = worker.state.status === 'running'
+              const queued = worker.state.status === 'pending'
+              const failed = worker.state.status === 'error'
+              const submitted = worker.state.status === 'completed' && args?.run_in_background
+              const label = running ? 'Running' : queued ? 'Queued' : failed ? 'Failed' : submitted ? 'Dispatched' : 'Completed'
+              return <div key={worker.id} className="relative flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.025] px-2.5 py-2">
+                <span className={`h-7 w-7 shrink-0 grid place-items-center rounded-full border ${running ? 'border-cyan-300/50 bg-cyan-300/10' : 'border-[#465257]'}`}><span className={`h-2 w-2 rounded-full ${running ? 'bg-cyan-300 motion-safe:animate-pulse' : failed ? 'bg-red-400' : queued || submitted ? 'bg-[#78858a]' : 'bg-emerald-400'}`}/></span>
+                <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-medium text-[#e2edef]">{args?.name || worker.name || 'JCode subagent'}</span><span className="block truncate text-[10px] text-[#829398]">{typeof worker.result === 'string' ? worker.result : args?.description || 'Delegated task'}</span></span>
+                <span className="text-[9px] text-[#a7bdc4]">{label}</span>
+              </div>
+            })}
             {tasks.slice(0, 5).map((task) => {
               const running = task.lastStatus === 'running'
               const waiting = task.lastStatus === 'waiting_for_approval'
@@ -74,11 +96,12 @@ export function SwarmActivityPanel({ tasks, liveChat = false }: SwarmActivityPan
       </div>
 
       <div className="mt-3 flex items-center gap-3 text-[10px] text-[#929a9c]">
+        <span>{workers.filter((worker) => worker.state.status === 'running').length} workers</span>
         <span>{active.length} background runs</span>
         <span>{queued.length} queued</span>
         <span>{attention.length} needs attention</span>
       </div>
-      <p className="mt-2 text-[10px] leading-4 text-[#707d81]">Worker nodes reflect real project-run records. Individual child-agent telemetry will appear when the runtime exposes those events.</p>
+      <p className="mt-2 text-[10px] leading-4 text-[#707d81]">Worker nodes reflect JCode ACP delegation events. Background runs are shown separately; asynchronous workers are marked dispatched until further status is available.</p>
     </section>
   )
 }
