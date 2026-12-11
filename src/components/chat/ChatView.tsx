@@ -249,7 +249,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       const submitStartedAt = startPerformanceTimer()
       let sid = workspaceMode === 'code' ? useAppStore.getState().codeActiveSessionId : useAppStore.getState().activeSessionId
       if ((!content || !content.trim()) && (!images || images.length === 0)) return
-      promptStartedAtRef.current = null
+      promptStartedAtRef.current = submitStartedAt
       firstOutputLoggedRef.current = false
       firstVisibleOutputLoggedRef.current = false
       recordPerformance('prompt.submit.begin', { mode: workspaceMode, hasImages: Boolean(images?.length), textLength: content.length })
@@ -440,13 +440,13 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         images,
       }
 
-      promptStartedAtRef.current = startPerformanceTimer()
+      const acpRequestStartedAt = startPerformanceTimer()
       recordPerformance('prompt.acp-request.begin', {
         mode: workspaceMode,
         submitToAcpDispatchMs: elapsedPerformanceMs(submitStartedAt),
       })
       let result = await JCode.prompt(pid!, enrichedContent, promptOptions)
-      recordPerformance('prompt.acp-request.completed', { durationMs: elapsedPerformanceMs(promptStartedAtRef.current), hadError: Boolean(result.error) })
+      recordPerformance('prompt.acp-request.completed', { durationMs: elapsedPerformanceMs(acpRequestStartedAt), hadError: Boolean(result.error) })
 
       // ACP session IDs are process-local. Recover automatically if an old
       // Cowork session contains an ID from a JCode process that has exited.
@@ -464,6 +464,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           }
         }
       }
+
+      flushPendingText(sid)
+      streamUnsubsRef.current.get(pid!)?.()
+      streamUnsubsRef.current.delete(pid!)
 
       if (result.error) {
         setError(result.error)
@@ -510,7 +514,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       useAppStore.getState().incrementFileTreeVersion()
       usePetStore.getState().onResponded()
     },
-    [activeSessionId, session, t, startStreaming, finishStreaming, commitStreamingMessage, addMessage, updateSessionTitle, appendStreamingDelta, subscribeStream, isReadOnlySession, workspaceMode, workspaceDir, createModeSession, pendingEditMessage, deleteMessagesFrom],
+    [activeSessionId, session, t, startStreaming, finishStreaming, commitStreamingMessage, addMessage, updateSessionTitle, appendStreamingDelta, subscribeStream, isReadOnlySession, workspaceMode, workspaceDir, activeProject, createModeSession, pendingEditMessage, deleteMessagesFrom, flushPendingText],
   )
 
   useEffect(() => {
