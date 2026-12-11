@@ -199,12 +199,14 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
         const previous = sm.parts.find((part) => part.type === 'tool' && part.id === id)
-        const update = result as { status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: unknown; rawInput?: unknown; title?: string }
+        const update = result as { status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: { output?: string; error?: unknown } | unknown; rawInput?: unknown; title?: string }
         const progress = Array.isArray(update?.content)
           ? update.content.map((item) => item?.content?.text || item?.text || '').filter(Boolean).join('\n')
           : undefined
-        const state = update?.status === 'failed' || update?.status === 'cancelled'
-          ? { status: 'error', error: progress || update.status }
+        const rawOutput = update.rawOutput as { output?: unknown; error?: unknown } | undefined
+        const rawError = typeof rawOutput?.error === 'string' ? rawOutput.error : rawOutput?.error ? JSON.stringify(rawOutput.error) : undefined
+        const state = update?.status === 'failed' || update?.status === 'cancelled' || rawError
+          ? { status: 'error', error: rawError || progress || update.status || 'Tool failed' }
           : update?.status === 'completed'
             ? { status: 'completed', output: progress || JSON.stringify(update.rawOutput ?? '') }
             : update?.status === 'pending'
@@ -214,8 +216,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                 : previous?.type === 'tool' ? previous.state : { status: 'running' }
         useAppStore.getState().updateStreamingPart(sid, id, {
           ...(previous?.type === 'tool' ? previous : {}),
-          id, type: 'tool', name: previous?.type === 'tool' ? previous.name : name,
-          tool: previous?.type === 'tool' ? previous.tool : name, callID: id,
+          id, type: 'tool', name: update.title || (previous?.type === 'tool' ? previous.name : name),
+          tool: update.title || (previous?.type === 'tool' ? previous.tool : name), callID: id,
           args: update.rawInput ?? (previous?.type === 'tool' ? previous.args : undefined),
           state, result: progress || (previous?.type === 'tool' ? previous.result : undefined),
           sessionID: sid, messageID: sm.messageID,
