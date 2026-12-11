@@ -319,13 +319,21 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
 }
 
 const swarmEnabledSessions = new Set<string>()
+const swarmActivatingSessions = new Set<string>()
 
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<{ text: string; error?: string }> {
   // Explicit Always-on mode uses JCode's own swarm command once per ACP session.
   if (options.executionMode === 'swarm' && !swarmEnabledSessions.has(sessionId)) {
-    const activation: { text: string; error?: string } = await prompt(sessionId, '/effort swarm', { ...options, executionMode: 'automatic', images: undefined })
-    if (activation.error) return activation
-    swarmEnabledSessions.add(sessionId)
+    // Send a real control command, not a model prompt wrapped in instructions.
+    // Its response is not the response to the user's actual task.
+    swarmActivatingSessions.add(sessionId)
+    try {
+      const activation = await dispatchPrompt(sessionId, '/effort swarm', { ...options, images: undefined })
+      if (activation.error) return activation
+      swarmEnabledSessions.add(sessionId)
+    } finally {
+      swarmActivatingSessions.delete(sessionId)
+    }
   }
   // Centralize global instruction injection so every JCode prompt path uses the
   // same saved file (chat, Code, and scheduled/background prompts).
@@ -363,6 +371,10 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
     userAndContextChars: text.length,
   })
 
+  return dispatchPrompt(sessionId, finalPrompt, options)
+}
+
+async function dispatchPrompt(sessionId: string, finalPrompt: string, options: JCodePromptOptions): Promise<{ text: string; error?: string }> {
   let unlisten: (() => void) | undefined
   let settled = false
   let resolveCompletion!: (result: { text: string; error?: string }) => void
@@ -432,7 +444,14 @@ export async function deleteSession(sessionId: string) {
 export async function subscribeStream(sessionId: string, handlers: StreamHandlers) {
   const unlisten = await listen<any>('jcode://event', (event) => {
     const payload = event.payload;
-    if (payload?.sessionId === sessionId) extractUpdate(payload.event, handlers);
+    if (payload?.sessionId !== sessionId) return;
+    // Suppress only the setup turn's text and completion; permission requests
+    // and process closure must remain visible to the operator.
+    if (swarmActivatingSessions.has(sessionId) &&
+        payload.event?.method !== 'session/closed' &&
+        payload.event?.method !== 'session/request_permission' &&
+        payload.event?.method !== 'session/permission_request') return;
+    extractUpdate(payload.event, handlers);
   });
   return () => { unlisten(); };
 }
