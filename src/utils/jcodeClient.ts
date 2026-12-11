@@ -55,6 +55,8 @@ export interface JCodePromptOptions {
   webSearchConfig?: unknown;
   allowedSseMcpToolNames?: string[];
   executionMode?: 'automatic' | 'swarm';
+  /** Transparent ordinary chat; explicit saved global instructions still apply. */
+  directInput?: boolean;
 }
 
 export interface StreamHandlers {
@@ -353,7 +355,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   }
 
   const promptSections = [
-    'ORBITO COMMUNICATION STYLE — Keep user-facing responses concise and outcome-oriented. Do not narrate private reasoning, repeat plans, or announce every tool operation. Execute straightforward tasks directly. Use brief progress updates only at meaningful milestones, when a decision is needed, or when blocked. Keep tool activity visible through the activity UI. On completion, summarize results, changed files, verification performed, and unresolved issues. Explain errors clearly; never claim unverified success.',
+    options.directInput ? '' : 'ORBITO COMMUNICATION STYLE — Keep user-facing responses concise and outcome-oriented. Do not narrate private reasoning, repeat plans, or announce every tool operation. Execute straightforward tasks directly. Use brief progress updates only at meaningful milestones, when a decision is needed, or when blocked. Keep tool activity visible through the activity UI. On completion, summarize results, changed files, verification performed, and unresolved issues. Explain errors clearly; never claim unverified success.',
     globalInstructions
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
