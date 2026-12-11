@@ -2,6 +2,8 @@ import type { ScheduledTask } from '../../types/task'
 
 interface SwarmActivityPanelProps {
   tasks: ScheduledTask[]
+  /** Real foreground ACP chat activity; not a claim that child agents exist. */
+  liveChat?: boolean
 }
 
 function statusLabel(status: ScheduledTask['lastStatus']): string {
@@ -16,35 +18,37 @@ function statusLabel(status: ScheduledTask['lastStatus']): string {
 }
 
 /** Lightweight project-run topology. It only renders workers represented by real task records. */
-export function SwarmActivityPanel({ tasks }: SwarmActivityPanelProps) {
+export function SwarmActivityPanel({ tasks, liveChat = false }: SwarmActivityPanelProps) {
   const active = tasks.filter((task) => task.lastStatus === 'running')
   const queued = tasks.filter((task) => task.lastStatus === 'pending')
   const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
-  const hasActivity = tasks.length > 0
+  const hasActivity = tasks.length > 0 || liveChat
+  const isActive = liveChat || active.length > 0
 
   return (
     <section className="border-b border-[#33332f] px-5 py-4" aria-label="Swarm activity">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-[13px] font-semibold text-[#e9e7e2]">Swarm activity</h2>
-        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[10px] ${active.length ? 'border-cyan-400/20 text-cyan-300' : 'border-[#3b3b36] text-[#aaa79f]'}`}>
-          <span className={`h-1.5 w-1.5 rounded-full ${active.length ? 'bg-cyan-400 animate-pulse' : 'bg-[#77756e]'}`} />
-          {active.length ? 'Active' : hasActivity ? 'Idle' : 'Standby'}
+        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[10px] ${isActive ? 'border-cyan-400/20 text-cyan-300' : 'border-[#3b3b36] text-[#aaa79f]'}`}>
+          <span className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-cyan-400 motion-safe:animate-pulse' : 'bg-[#77756e]'}`} />
+          {isActive ? 'Active' : hasActivity ? 'Idle' : 'Standby'}
         </span>
       </div>
 
       <div className="relative overflow-hidden rounded-xl border border-[#303b40] bg-[radial-gradient(ellipse_at_top,rgba(34,211,238,.08),transparent_65%),#171c1e] p-3">
         <div className="relative mx-auto flex w-full flex-col items-center">
-          <div className={`relative z-10 flex h-12 w-12 items-center justify-center rounded-full border ${active.length ? 'border-cyan-300/60 shadow-[0_0_18px_rgba(34,211,238,.16)]' : 'border-[#465257]'} bg-[#1d292d]`}>
-            <span className={`absolute inset-1 rounded-full border border-cyan-300/20 ${active.length ? 'animate-pulse' : ''}`} />
+          <div className={`relative z-10 flex h-12 w-12 items-center justify-center rounded-full border ${isActive ? 'border-cyan-300/60 shadow-[0_0_18px_rgba(34,211,238,.16)]' : 'border-[#465257]'} bg-[#1d292d]`}>
+            <span className={`absolute inset-1 rounded-full border border-cyan-300/20 ${isActive ? 'animate-pulse' : ''}`} />
             <span className="text-[10px] font-semibold tracking-widest text-cyan-200">OR</span>
           </div>
           <div className="mt-2 text-[11px] font-medium text-[#e2edef]">Project coordinator</div>
           <div className="text-[10px] text-[#829398]">JCode swarm runtime</div>
-          <div className="my-3 h-5 w-px bg-gradient-to-b from-cyan-300/50 to-[#435257]" />
+          <div className={`relative my-3 h-5 w-px bg-gradient-to-b from-cyan-300/50 to-[#435257] ${isActive ? 'motion-safe:animate-pulse' : ''}`} />
         </div>
 
         {hasActivity ? (
           <div className="space-y-2">
+            {liveChat && <div className="flex items-center gap-2 rounded-lg border border-cyan-400/20 bg-cyan-400/5 px-2.5 py-2"><span className="h-2 w-2 shrink-0 rounded-full bg-cyan-300 motion-safe:animate-pulse"/><div className="min-w-0 flex-1"><div className="text-[11px] font-medium text-[#e2edef]">Live JCode session</div><div className="text-[10px] text-[#829398]">Processing project request</div></div></div>}
             {tasks.slice(0, 5).map((task) => {
               const running = task.lastStatus === 'running'
               const waiting = task.lastStatus === 'waiting_for_approval'
@@ -52,7 +56,7 @@ export function SwarmActivityPanel({ tasks }: SwarmActivityPanelProps) {
               return (
                 <div key={task.id} className="relative flex items-center gap-2 rounded-lg border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
                   <span className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border ${running ? 'border-cyan-300/50 bg-cyan-300/10' : waiting || failed ? 'border-amber-300/30 bg-amber-300/5' : 'border-[#465257] bg-[#22292b]'}`}>
-                    <span className={`h-2 w-2 rounded-full ${running ? 'bg-cyan-300 animate-pulse' : waiting ? 'bg-amber-300' : failed ? 'bg-red-400' : task.lastStatus === 'completed' ? 'bg-emerald-400' : 'bg-[#78858a]'}`} />
+                    <span className={`h-2 w-2 rounded-full ${running ? 'bg-cyan-300 motion-safe:animate-pulse' : waiting ? 'bg-amber-300' : failed ? 'bg-red-400' : task.lastStatus === 'completed' ? 'bg-emerald-400' : 'bg-[#78858a]'}`} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[11px] font-medium text-[#e2edef]">{task.agentRuntime?.agentName || 'JCode worker'}</span>
@@ -70,7 +74,7 @@ export function SwarmActivityPanel({ tasks }: SwarmActivityPanelProps) {
       </div>
 
       <div className="mt-3 flex items-center gap-3 text-[10px] text-[#929a9c]">
-        <span>{active.length} running</span>
+        <span>{active.length} background runs</span>
         <span>{queued.length} queued</span>
         <span>{attention.length} needs attention</span>
       </div>
