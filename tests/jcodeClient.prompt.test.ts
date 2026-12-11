@@ -183,7 +183,26 @@ describe('transparent JCode requests', () => {
     await prompt('native-test', 'Review the project', { executionMode: 'swarm' })
     const calls = invokeMock.mock.calls.filter(([name]) => name === 'jcode_prompt')
     expect(calls).toHaveLength(1)
-    expect(calls[0][1].prompt).toContain('native subagent tool')
+    expect(calls[0][1].prompt).toContain('one spawn call per worker')
+    expect(calls[0][1].prompt).toContain('tasks is an array of strings')
     expect(calls[0][1].prompt).not.toContain('/effort swarm')
+  })
+})
+
+describe('ACP swarm roster', () => {
+  it('routes actual child session updates separately from assistant text', async () => {
+    let callback: ((event: any) => void) | undefined
+    listenMock.mockImplementation(async (_name: string, handler: (event: any) => void) => {
+      callback = handler
+      return unlistenMock
+    })
+    const { subscribeStream } = await import('../src/utils/jcodeClient')
+    const onSubagent = vi.fn()
+    const onText = vi.fn()
+    await subscribeStream('root', { onSubagent, onText })
+    const update = { sessionUpdate: 'subagent_update', sessionId: 'worker-1', title: 'PWM audit', state: { state: 'running' } }
+    callback?.({ payload: { sessionId: 'root', event: { method: 'session/update', params: { sessionId: 'root', update } } } })
+    expect(onSubagent).toHaveBeenCalledWith(update)
+    expect(onText).not.toHaveBeenCalled()
   })
 })
