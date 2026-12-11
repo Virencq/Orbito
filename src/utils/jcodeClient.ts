@@ -190,6 +190,11 @@ export async function status() {
   return (await probeJCode()).status;
 }
 
+/** Run a local CLI diagnostic without loading the AI runtime. */
+export async function version(): Promise<string> {
+  return invoke<string>('jcode_version')
+}
+
 export async function createSession(workspaceDir?: string): Promise<{ id: string }> {
   const id = await invoke<string>('jcode_start_session', { workspaceDir });
   return { id };
