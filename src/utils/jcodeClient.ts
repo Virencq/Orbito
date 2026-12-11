@@ -68,6 +68,7 @@ export interface StreamHandlers {
   onMcpToolRequest?: (request: any) => void;
   onStatus?: (status: ContextStatus) => void;
   onDone?: () => void;
+  onSubagent?: (update: { sessionId: string; title?: string | null; description?: string | null; state?: { state?: string; stopReason?: string } }) => void;
 }
 
 function extractText(value: any): string {
@@ -113,7 +114,9 @@ function extractUpdate(event: any, handlers: StreamHandlers) {
     const update = p.update ?? p;
     const kind = update?.sessionUpdate || update?.type || '';
 
-    if (kind === 'agent_message_chunk' || kind.includes('text')) {
+    if (kind === 'subagent_update' && typeof update.sessionId === 'string') {
+      handlers.onSubagent?.(update);
+    } else if (kind === 'agent_message_chunk' || kind.includes('text')) {
       const text = extractText(update);
       if (text) handlers.onText?.('jcode-text', text);
     } else if (kind === 'agent_thought_chunk' || kind.includes('thought') || kind.includes('reason')) {
@@ -346,11 +349,12 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
     options.systemPrompt?.trim() || '',
-    options.executionMode === 'swarm'
-      ? 'PROJECT DELEGATION: Use your native subagent tool to delegate independent parts of this task to named workers. Use explore for read-only investigation and general/coordinator for authorized changes; avoid conflicting edits. Integrate and verify their results. For trivial questions, respond directly.'
-      : options.executionMode === 'automatic'
-        ? 'PROJECT DELEGATION: Use your native subagent tool automatically for independent subtasks that benefit from parallel work. Keep simple or tightly coupled work with one agent. Integrate and verify worker results.'
-        : '',
+    options.executionMode
+      ? (options.executionMode === 'swarm'
+          ? 'PROJECT DELEGATION: For substantial tasks, delegate independent work to named JCode swarm workers. '
+          : 'PROJECT DELEGATION: Delegate independent subtasks when parallel execution benefits the task, or when the user explicitly requests parallel workers. ') +
+        'Use the runtime swarm tool with one spawn call per worker. Required shape: {"action":"spawn","label":"Firmware audit","tasks":["Inspect PWM setup","Report timing risks"],"prompt":"Read only; do not modify files."}. tasks is an array of strings for ONE worker, never an array of worker objects. Use distinct labels. Follow the actual exposed schema if the installed runtime differs. Carry user read-only and other constraints into each worker lane; preserve permissions. Await worker results and integrate verified findings. If a spawn fails, inspect the exact error and retry only a corrected payload once; report any fallback honestly. Keep trivial questions single-agent.'
+      : '',
     text,
   ].filter(Boolean)
   const finalPrompt = promptSections.join('\n\n')
