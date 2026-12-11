@@ -41,7 +41,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     setCodeActiveSessionId,
     markCodeSession,
     sessions,
-    workspaceDir: coworkWorkspaceDir,
     codeWorkspaceDir,
     leftPanelMode,
     setLeftPanelMode,
@@ -61,7 +60,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     setCodeActiveSessionId: s.setCodeActiveSessionId,
     markCodeSession: s.markCodeSession,
     sessions: s.sessions,
-    workspaceDir: s.workspaceDir,
     codeWorkspaceDir: s.codeWorkspaceDir,
     leftPanelMode: s.leftPanelMode,
     setLeftPanelMode: s.setLeftPanelMode,
@@ -77,7 +75,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     updateSessionTitle: s.updateSessionTitle,
   })))
   const activeSessionId = workspaceMode === 'code' ? codeActiveSessionId : coworkActiveSessionId
-  const workspaceDir = workspaceMode === 'code' ? codeWorkspaceDir : coworkWorkspaceDir
   const activeProject = useWorkspaceStore((state) => workspaceMode === 'code'
     ? state.codeProjects.find((project) => project.id === state.activeCodeProjectId)
     // In Cowork, a folder is shown as the chat's project only when the chat is
@@ -86,6 +83,11 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     : activeSessionId
       ? state.projects.find((project) => project.sessionId === activeSessionId || project.sessionIds?.includes(activeSessionId))
       : undefined)
+  // The directory is scoped to the chat's explicit project association.
+  // A global New chat must never inherit the last selected project folder.
+  const workspaceDir = workspaceMode === 'code'
+    ? (activeProject?.path ?? codeWorkspaceDir)
+    : (activeProject?.path ?? null)
   const setModeActiveSession = useCallback((id: string | null) => {
     if (workspaceMode === 'code') { setCodeActiveSessionId(id); if (id) markCodeSession(id) }
     else useAppStore.getState().setActiveSession(id)
