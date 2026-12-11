@@ -199,7 +199,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
         const previous = sm.parts.find((part) => part.type === 'tool' && part.id === id)
-        const update = result as { status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: unknown }
+        const update = result as { status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: unknown; rawInput?: unknown; title?: string }
         const progress = Array.isArray(update?.content)
           ? update.content.map((item) => item?.content?.text || item?.text || '').filter(Boolean).join('\n')
           : undefined
@@ -216,9 +216,30 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           ...(previous?.type === 'tool' ? previous : {}),
           id, type: 'tool', name: previous?.type === 'tool' ? previous.name : name,
           tool: previous?.type === 'tool' ? previous.tool : name, callID: id,
+          args: update.rawInput ?? (previous?.type === 'tool' ? previous.args : undefined),
           state, result: progress || (previous?.type === 'tool' ? previous.result : undefined),
           sessionID: sid, messageID: sm.messageID,
         } as any)
+      },
+      onSubagent: (update) => {
+        const sm = useAppStore.getState().streamingMessage[sid]
+        if (!sm) return
+        const id = 'swarm-worker-' + update.sessionId
+        const prior = sm.parts.find((part) => part.type === 'tool' && part.id === id)
+        const old = prior?.type === 'tool' ? prior.args as { name?: string; description?: string; rosterState?: string; stopReason?: string } : undefined
+        const rosterState = update.state?.state ?? old?.rosterState ?? 'unknown'
+        const stopReason = update.state ? update.state.stopReason : old?.stopReason
+        const label = update.title === null ? undefined : update.title ?? old?.name
+        const description = update.description === null ? undefined : update.description ?? old?.description
+        const state = rosterState === 'running' ? { status: 'running' as const }
+          : stopReason === 'error' ? { status: 'error' as const, error: 'Worker reported an error' }
+          : stopReason === 'end_turn' ? { status: 'completed' as const }
+          : { status: 'pending' as const }
+        useAppStore.getState().updateStreamingPart(sid, id, {
+          id, type: 'tool', name: label || 'JCode worker', tool: 'swarm_worker', callID: id,
+          args: { name: label, description, rosterState, stopReason }, state,
+          sessionID: sid, messageID: sm.messageID,
+        })
       },
       onToolApproval: (request) => {
         flushPendingText(sid)
