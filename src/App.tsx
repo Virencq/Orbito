@@ -1,9 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import type { ToolPart } from './types'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { ChevronRight, FolderKanban, History, Lightbulb, Menu, Plus, Settings, X, Pencil, Columns2, ArrowLeft, ArrowRight } from 'lucide-react'
 import { ChatView } from './components/chat'
 import { LeftNav, ResizeHandle } from './components/layout/LeftNav'
-import { SwarmActivityPanel } from './components/workspace/SwarmActivityPanel'
+import { SwarmActivityPanel, isNativeSubagent } from './components/workspace/SwarmActivityPanel'
 import { useTaskStore } from './stores/taskStore'
 
 // Keep the primary chat eager, but load secondary workspaces on demand.
@@ -64,6 +66,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
   const sessionId = useAppStore((s) => codeMode ? s.codeActiveSessionId : s.activeSessionId)
   const codeDir = useAppStore((s) => s.codeWorkspaceDir)
   const liveChat = useAppStore((s) => !!(sessionId && s.streamingMessage[sessionId]?.isStreaming))
+  const workers = useAppStore(useShallow((s) => (sessionId ? s.streamingMessage[sessionId]?.parts ?? [] : []).filter((part): part is ToolPart => part.type === 'tool' && isNativeSubagent(part))))
   const tasks = useTaskStore((s) => s.tasks)
   const projects = useWorkspaceStore((s) => s.projects)
   const codeProjects = useWorkspaceStore((s) => s.codeProjects)
@@ -141,7 +144,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
         <button onClick={onClose} className="h-7 w-7 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary" title="Close panel"><X size={16}/></button>
       </div>
 
-      {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} />}
+      {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} workers={workers} />}
       {project && <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2"><span className="text-[11px] text-text-secondary">Swarm mode</span><select aria-label="Project swarm mode" className="text-[11px] bg-surface-secondary border border-border rounded-md px-2 py-1" value={project.swarmMode ?? 'automatic'} onChange={(e) => { const swarmMode = e.target.value as 'automatic' | 'swarm'; if (codeMode) updateCodeProject(project.id, { swarmMode }); else updateProject(project.id, { swarmMode }) }}><option value="automatic">Automatic</option><option value="swarm">Always on</option></select></div>}
       <section className="border-b border-border">
         <div className="px-3 py-2.5 flex items-center justify-between gap-2">
