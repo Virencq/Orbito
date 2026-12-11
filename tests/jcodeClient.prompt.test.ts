@@ -154,3 +154,36 @@ describe('JCode stream visibility', () => {
     expect(onToolCall).toHaveBeenCalledWith('tool-1', 'Read file', {})
   })
 })
+
+describe('transparent JCode requests', () => {
+  beforeEach(async () => {
+    listenMock.mockReset()
+    invokeMock.mockReset()
+    unlistenMock.mockReset()
+    const { invalidateGlobalInstructionsCache } = await import('../src/utils/jcodeClient')
+    invalidateGlobalInstructionsCache()
+  })
+
+  it('passes ordinary input verbatim and uses native delegation in one prompt', async () => {
+    let handler: ((event: any) => void) | undefined
+    listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {
+      handler = callback
+      return unlistenMock
+    })
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { path: '.jcode/AGENTS.md', content: '' }
+      if (command === 'jcode_prompt') handler?.({
+        payload: { sessionId: 'native-test', event: { result: { stopReason: 'end_turn' } } },
+      })
+    })
+    const { prompt } = await import('../src/utils/jcodeClient')
+    await prompt('native-test', 'Explain motors', { directInput: true })
+    expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', { sessionId: 'native-test', prompt: 'Explain motors' })
+    invokeMock.mockClear()
+    await prompt('native-test', 'Review the project', { executionMode: 'swarm' })
+    const calls = invokeMock.mock.calls.filter(([name]) => name === 'jcode_prompt')
+    expect(calls).toHaveLength(1)
+    expect(calls[0][1].prompt).toContain('native subagent tool')
+    expect(calls[0][1].prompt).not.toContain('/effort swarm')
+  })
+})
