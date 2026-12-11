@@ -104,9 +104,17 @@ export function SmoothStream({ text, isStreaming }: SmoothStreamProps) {
   }, [])
 
   const content = isStreaming ? displayed : text
+
+  // Parsing the entire growing transcript as Markdown on every stream tick is
+  // expensive for long answers. Keep the live stream as plain text; once the
+  // response is complete, render the full Markdown document exactly as before.
+  if (isStreaming) {
+    return <div className="whitespace-pre-wrap break-words">{content}</div>
+  }
+
   return (
     <Suspense fallback={<div className="whitespace-pre-wrap break-words">{content}</div>}>
-      <Markdown isStreaming={isStreaming}>{content}</Markdown>
+      <Markdown isStreaming={false}>{content}</Markdown>
     </Suspense>
   )
 }
