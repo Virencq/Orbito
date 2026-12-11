@@ -31,8 +31,8 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers = [] }: Sw
   const active = tasks.filter((task) => task.lastStatus === 'running')
   const queued = tasks.filter((task) => task.lastStatus === 'pending')
   const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
-  const hasActivity = tasks.length > 0 || liveChat
-  const isActive = liveChat || active.length > 0
+  const hasActivity = tasks.length > 0 || liveChat || workers.length > 0
+  const isActive = liveChat || active.length > 0 || workers.some((worker) => worker.state.status === 'running')
 
   return (
     <section className="border-b border-[#33332f] px-5 py-4" aria-label="Swarm activity">
