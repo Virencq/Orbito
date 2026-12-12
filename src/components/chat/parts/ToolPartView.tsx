@@ -7,6 +7,7 @@ import type { ToolPart } from '../../../types'
 
 interface ToolPartViewProps {
   part: ToolPart
+  occurrences?: number
 }
 
 function formatOutput(output: unknown): string {
@@ -15,7 +16,7 @@ function formatOutput(output: unknown): string {
   try { return JSON.stringify(output, null, 2) } catch { return String(output) }
 }
 
-export function ToolPartView({ part }: ToolPartViewProps) {
+export function ToolPartView({ part, occurrences = 1 }: ToolPartViewProps) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const toolName = (part.name || part.tool || '').replace(/_/g, ' ')
@@ -28,6 +29,7 @@ export function ToolPartView({ part }: ToolPartViewProps) {
   return (
     <div className="my-px group/disclosure">
       <button
+        aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
         className="w-full flex items-center gap-2.5 px-2.5 py-1.5 -mx-2.5 rounded-lg hover:bg-surface-secondary/50 transition-colors text-left"
       >
@@ -47,7 +49,7 @@ export function ToolPartView({ part }: ToolPartViewProps) {
         {/* Tool name + status label */}
         <span className="flex-1 min-w-0 flex items-center gap-1.5 text-[11px]">
           <span className={`font-semibold truncate ${isRunning ? 'text-accent' : 'text-text-secondary'}`}>
-            {toolName}
+            {toolName}{occurrences > 1 ? ' ×' + occurrences : ''}
           </span>
           <span className={`shrink-0 text-[9px] font-medium ${isRunning ? 'text-accent/60' : isError ? 'text-red-500/60' : 'text-green-500/60'}`}>
             {isPending ? 'queued' : isRunning ? '…' : isError ? 'failed' : 'done'}
@@ -71,10 +73,15 @@ export function ToolPartView({ part }: ToolPartViewProps) {
               <div className="p-3">
                 <div className="flex items-center justify-between mb-1.5">
                   <span className={`text-[9px] font-semibold uppercase tracking-wide ${isError ? 'text-red-500' : 'text-text-tertiary'}`}>
-                    {isError ? t('chat.parts.error') : t('chat.parts.result')}
+                    {isError ? t('chat.parts.error', 'Error') : t('chat.parts.result', 'Result')}
                   </span>
                   <CopyButton text={output} />
                 </div>
+                {isError && /task_id is required for wait action|Task not found: await-session_/i.test(output) && (
+                  <p className="mb-2 text-xs text-text-secondary">
+                    JCode could not match this wait to a background task. Worker completion is unconfirmed.
+                  </p>
+                )}
                 <pre className={`font-mono text-[11px] leading-relaxed whitespace-pre-wrap max-h-[200px] overflow-y-auto rounded-lg p-2.5 ${
                   isError ? 'bg-red-500/5 text-red-500/90' : 'bg-surface text-text-secondary border border-border-light/40'
                 }`}>

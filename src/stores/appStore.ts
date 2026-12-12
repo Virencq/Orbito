@@ -53,6 +53,7 @@ interface AppState {
     parts: MessagePart[]
     isStreaming: boolean
     info?: MessageInfo
+    edit?: { originalId: string; replacement: KiloMessage }
   }>
 
   // Provider �?now dynamic (any OpenCode provider ID)
@@ -102,7 +103,7 @@ interface AppState {
   addMessage: (sessionId: string, message: KiloMessage) => void
 
   // Actions - Streaming
-  startStreaming: (sessionId: string, messageID: string) => void
+  startStreaming: (sessionId: string, messageID: string, edit?: { originalId: string; replacement: KiloMessage }) => void
   updateStreamingPart: (sessionId: string, partID: string, part: MessagePart) => void
   appendStreamingDelta: (sessionId: string, partID: string, delta: string) => void
   chatErrors: Record<string, string | null>
@@ -447,11 +448,11 @@ export const useAppStore = create<AppState>()(
         ).catch(console.warn)
       },
 
-      startStreaming: (sessionId, messageID) => {
+      startStreaming: (sessionId, messageID, edit) => {
         transientSet((state) => ({
           streamingMessage: {
             ...state.streamingMessage,
-            [sessionId]: { messageID, parts: [], isStreaming: true },
+            [sessionId]: { messageID, parts: [], isStreaming: true, edit },
           },
         }))
       },

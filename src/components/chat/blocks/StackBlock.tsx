@@ -9,6 +9,22 @@ interface StackBlockProps {
   isStreaming: boolean
 }
 
+// Collapse only adjacent, identical wait failures. Preserve each raw ACP call
+// in history and keep the total activity count accurate.
+function activityRows(parts: MessagePart[]) {
+  const rows: { part: MessagePart; count: number; key?: string }[] = []
+  for (const part of parts) {
+    const error = part.type === 'tool' && part.state.status === 'error' ? part.state.error : undefined
+    const key = part.type === 'tool' && typeof error === 'string' &&
+      /^(?:Error: )?(?:Task not found: await-session_|task_id is required for wait action)/i.test(error.trim())
+      ? part.tool + ':' + error.trim() : undefined
+    const last = rows[rows.length - 1]
+    if (key && last?.key === key) last.count++
+    else rows.push({ part, count: 1, key })
+  }
+  return rows
+}
+
 export function StackBlock({ parts, isStreaming }: StackBlockProps) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
@@ -121,7 +137,7 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
 
       {expanded && (
         <div className="border-t border-[var(--color-border)]/50 animate-fade-in">
-          {parts.map((part, idx) => {
+          {activityRows(parts).map(({ part, count }, idx) => {
             if (part.type === 'reasoning') {
               const text = (part as any).text || ''
               return (
@@ -131,7 +147,7 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
               )
             }
             if (part.type === 'tool') {
-              return <ToolPartView key={part.id || `t-${idx}`} part={part as ToolPart} />
+              return <ToolPartView key={part.id || `t-${idx}`} part={part as ToolPart} occurrences={count} />
             }
             return null
           })}

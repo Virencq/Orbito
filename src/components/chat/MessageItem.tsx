@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { StackBlock, MainTextBlock } from './blocks'
 import { MessageActionBar } from './shared/MessageActionBar'
@@ -19,12 +19,13 @@ interface MessageBlock {
 interface MessageItemProps {
   message: KiloMessage
   isStreaming?: boolean
-  onEdit?: (message: KiloMessage) => void
+  onEdit?: (message: KiloMessage, revision: string) => void
   onDelete?: (message: KiloMessage) => void
 }
 
 export const MessageItem = memo(function MessageItem({ message, isStreaming = false, onEdit, onDelete }: MessageItemProps) {
   const { t } = useTranslation()
+  const [revision, setRevision] = useState<string | null>(null)
   const isUser = message.info.role === 'user'
 
   const allText = useMemo(
@@ -42,6 +43,33 @@ export const MessageItem = memo(function MessageItem({ message, isStreaming = fa
     const lastPart = [...message.parts].reverse().find((part) => part.type !== 'step-start' && part.type !== 'step-finish')
     return lastPart?.type !== 'tool' || (lastPart as any)?.state?.status !== 'running'
   }, [isStreaming, message.parts])
+
+  if (isUser && revision !== null && onEdit) {
+    return (
+      <form className="my-3 ml-auto w-[90%] rounded-2xl border border-accent/50 bg-surface p-3"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!revision.trim()) return
+          onEdit(message, revision)
+          setRevision(null)
+        }}>
+        <textarea autoFocus aria-label="Edit prompt" value={revision}
+          rows={Math.min(12, Math.max(3, revision.split('\n').length + 1))}
+          className="w-full resize-y bg-transparent text-[15px] leading-relaxed text-text outline-none"
+          onChange={(event) => setRevision(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return
+            if (event.key === 'Escape') setRevision(null)
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.currentTarget.form?.requestSubmit()
+          }} />
+        <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
+          <span className="mr-auto text-text-secondary">A new reply will replace the turns after this prompt.</span>
+          <button type="button" className="rounded-lg px-3 py-2 hover:bg-surface-secondary" onClick={() => setRevision(null)}>Cancel</button>
+          <button type="submit" disabled={!revision.trim()} className="rounded-lg bg-accent px-3 py-2 text-white disabled:opacity-50">Save and send</button>
+        </div>
+      </form>
+    )
+  }
 
   if (isUser) {
     return (
@@ -79,9 +107,9 @@ export const MessageItem = memo(function MessageItem({ message, isStreaming = fa
                 content={allText}
                 timestamp={message.info.time.created}
                 align="end"
-                editable
-                deletable
-                onEdit={() => onEdit?.(message)}
+                editable={!!onEdit}
+                deletable={!!onDelete}
+                onEdit={() => setRevision(allText)}
                 onDelete={() => onDelete?.(message)}
               />
             </div>
@@ -138,7 +166,7 @@ export const MessageItem = memo(function MessageItem({ message, isStreaming = fa
                 timestamp={message.info.time.created}
                 align="start"
                 speakable
-                deletable
+                deletable={!!onDelete}
                 onDelete={() => onDelete?.(message)}
               />
               {!isStreaming && message.info.cost !== undefined && (

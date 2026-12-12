@@ -186,6 +186,9 @@ describe('transparent JCode requests', () => {
     expect(calls[0][1].prompt).toContain('one spawn call per worker')
     expect(calls[0][1].prompt).toContain('tasks is an array of strings')
     expect(calls[0][1].prompt).not.toContain('/effort swarm')
+    expect(calls[0][1].prompt).toContain('bg action="list" status_filter="running" session_only=true')
+    expect(calls[0][1].prompt).toContain('Never retry a missing ID')
+    expect(calls[0][1].prompt).toContain('exact task_id')
   })
 })
 

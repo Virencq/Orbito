@@ -8,17 +8,25 @@ const EMPTY_MESSAGES: never[] = []
 
 interface MessageListProps {
   sessionId: string
-  onEdit?: (message: KiloMessage) => void
+  onEdit?: (message: KiloMessage, revision: string) => void
   onDelete?: (message: KiloMessage) => void
 }
 
 export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
-  const messages = useAppStore((state) => state.sessionMessages[sessionId]) ?? EMPTY_MESSAGES
+  const saved = useAppStore((state) => state.sessionMessages[sessionId]) ?? EMPTY_MESSAGES
   const streamingMessage = useAppStore((state) => state.streamingMessage[sessionId])
+  const edit = streamingMessage?.edit
+  // Preview the new branch at the original prompt without touching saved history.
+  const messages = useMemo(() => {
+    if (!edit) return saved
+    const index = saved.findIndex((message) => message.info.id === edit.originalId)
+    return index < 0 ? saved : [...saved.slice(0, index), edit.replacement]
+  }, [saved, edit])
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [atBottom, setAtBottom] = useState(true)
   const wasAtBottomRef = useRef(true)
+  const previousEdit = useRef<typeof edit>(undefined)
   const previousSessionRef = useRef(sessionId)
   const previousMessageCountRef = useRef(0)
   const history = useMemo(() => {
@@ -82,7 +90,8 @@ export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
     const element = scrollRef.current
     if (!element) return
 
-    if (previousSessionRef.current !== sessionId) {
+    if (previousSessionRef.current !== sessionId || (edit && previousEdit.current !== edit)) {
+      previousEdit.current = edit
       previousSessionRef.current = sessionId
       previousMessageCountRef.current = groupedMessageCount
       wasAtBottomRef.current = true
@@ -104,7 +113,7 @@ export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
     } else {
       updateBottomState()
     }
-  }, [sessionId, groupedMessageCount, lastMessageRole, updateBottomState])
+  }, [sessionId, groupedMessageCount, lastMessageRole, updateBottomState, edit])
 
   // Markdown/code blocks can grow after their first render (e.g. syntax
   // highlighting or images). Follow those height changes only while pinned.

@@ -105,11 +105,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
   const composerKey = workspaceMode + '/' + (activeSessionId ?? 'new')
   const error = useAppStore((s) => s.chatErrors[activeSessionId ?? composerKey])
   const setError = (value: string | null) => useAppStore.getState().setChatError(activeSessionId ?? composerKey, value)
-  const [draftValue, setDraftValue] = useState<string | null>(null)
-  const [pendingEditMessage, setPendingEditMessage] = useState<{ sessionId: string; messageId: string } | null>(null)
   useEffect(() => {
-    setDraftValue(null)
-    setPendingEditMessage(null)
     setContextStatus(null)
   }, [activeSessionId])
   const [contextStatus, setContextStatus] = useState<JCode.ContextStatus | null>(null)
@@ -324,7 +320,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
   }, [workspaceMode, activeSessionId])
 
   const handleSubmit = useCallback(
-    async (content: string, images?: ImageAttachment[]) => {
+    async (content: string, images?: ImageAttachment[], editId?: string) => {
       const submitStartedAt = startPerformanceTimer()
       let sid = workspaceMode === 'code' ? useAppStore.getState().codeActiveSessionId : useAppStore.getState().activeSessionId
       // Ignore late callbacks from an exiting project or asynchronous file picker.
@@ -343,18 +339,19 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       const setError = (value: string | null) => store.setChatError(sessionId, value)
       setError(null)
       setContextStatus(null)
-      setDraftValue(null)
 
       if (isReadOnlySession) {
         setError(t('chat.session.readOnlyHint'))
         return
       }
 
-      const editId = pendingEditMessage?.sessionId === sid ? pendingEditMessage.messageId : undefined
+      if (editId && !store.sessionMessages[sid]?.some((message) => message.info.id === editId)) {
+        setError('The original prompt is no longer available. Reopen the conversation before retrying.')
+        return
+      }
       const turn = { controller: new AbortController(), cancelled: false, editing: !!editId, saving: false }
       turns.set(sid, turn)
       const pendingMessageId = 'pending-' + crypto.randomUUID()
-      startStreaming(sid, pendingMessageId)
       const current = () => !turn.cancelled && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId
       let subscribed: string | undefined
       try {
@@ -363,8 +360,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           info: { id: uid, sessionID: sid, role: 'user', time: { created: Date.now() } },
           parts: [{ id: uid + '-0', type: 'text', text: content, sessionID: sid, messageID: uid }],
         }
+        startStreaming(sid, pendingMessageId, editId ? { originalId: editId, replacement: userMessage } : undefined)
         if (!editId) addMessage(sid, userMessage)
-        else setPendingEditMessage(null)
 
         const complete = async (answer: KiloMessage) => {
           if (!current()) return
@@ -379,7 +376,9 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           await saveEditedTurn(sessionId, before.slice(index), userMessage, answer)
           useAppStore.setState((state) => {
             if (!state.sessionMessages[sessionId]) return state
-            return { sessionMessages: { ...state.sessionMessages, [sessionId]: [...before.slice(0, index), userMessage, answer] } }
+            const streamingMessage = { ...state.streamingMessage }
+            delete streamingMessage[sessionId]
+            return { streamingMessage, sessionMessages: { ...state.sessionMessages, [sessionId]: [...before.slice(0, index), userMessage, answer] } }
           })
         }
 
@@ -659,7 +658,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         turns.delete(sessionId)
       }
     },
-    [activeSessionId, session, t, startStreaming, finishStreaming, commitStreamingMessage, addMessage, updateSessionTitle, appendStreamingDelta, subscribeStream, isReadOnlySession, workspaceMode, workspaceDir, activeProject, createModeSession, pendingEditMessage, deleteMessagesFrom, flushPendingText],
+    [activeSessionId, session, t, startStreaming, finishStreaming, commitStreamingMessage, addMessage, updateSessionTitle, appendStreamingDelta, subscribeStream, isReadOnlySession, workspaceMode, workspaceDir, activeProject, createModeSession, deleteMessagesFrom, flushPendingText],
   )
 
   useEffect(() => {
@@ -674,20 +673,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     ? (sessions.find((s) => s.id === activeSessionId) as any)?.piId ?? ''
     : ''
 
-  const handleEditMessage = useCallback((message: KiloMessage) => {
-    if (message.info.role !== 'user' || !activeSessionId || turns.has(activeSessionId)) return
-    const content = message.parts
-      .filter((part) => part.type === 'text')
-      .map((part) => 'text' in part ? part.text : '')
-      .join('\n')
-      .trim()
-    if (!content) return
-
-    // Do not mutate the conversation merely by clicking Edit. Keep the original
-    // turns intact until a replacement answer is safely stored.
-    setPendingEditMessage({ sessionId: activeSessionId, messageId: message.info.id })
-    setDraftValue(content)
-  }, [activeSessionId])
+  const handleEditMessage = useCallback((message: KiloMessage, revision: string) => {
+    if (!canSubmit() || message.info.sessionID !== activeSessionId || message.info.role !== 'user') return
+    void handleSubmit(revision, undefined, message.info.id)
+  }, [activeSessionId, canSubmit, handleSubmit])
 
   const handleDeleteMessage = useCallback((message: KiloMessage) => {
     if (!activeSessionId || turns.has(activeSessionId)) return
@@ -1005,7 +994,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                     </div>
                   </div>
                 )}
-                <MessageList sessionId={activeSessionId!} onEdit={handleEditMessage} onDelete={handleDeleteMessage} />
+                <MessageList sessionId={activeSessionId!} onEdit={isReadOnlySession || isStreaming ? undefined : handleEditMessage} onDelete={isReadOnlySession || isStreaming ? undefined : handleDeleteMessage} />
                 {error && (
                   <div className="absolute top-6 left-4 right-4 z-20 flex items-center gap-4 p-4 rounded-lg bg-surface text-red-500 text-[13px] font-semibold border border-red-500/20 shadow-lg">
                     <span>{error}</span>
@@ -1030,19 +1019,12 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                 </div>
               </div>
             )}
-            {pendingEditMessage?.sessionId === activeSessionId && (
-              <div className="flex justify-between px-3 py-2 text-xs text-text-secondary">
-                Editing an earlier prompt
-                <button onClick={() => { setPendingEditMessage(null); setDraftValue('') }}>Cancel edit</button>
-              </div>
-            )}
             {!isEmpty && <ChatInput key={composerKey} draftKey={composerKey} canSubmit={canSubmit}
                   onSubmit={handleSubmit}
                   onAbort={abort}
                   isStreaming={isStreaming}
                   disabled={isReadOnlySession}
                   placeholder={isReadOnlySession ? t('chat.session.readOnlyPlaceholder') : t('chat.input.placeholder')}
-                  draftValue={pendingEditMessage && pendingEditMessage.sessionId !== activeSessionId ? null : draftValue}
                 />}
           </div>
         </div>
