@@ -233,3 +233,21 @@ describe('prepared project sessions', () => {
     expect(invokeMock).not.toHaveBeenCalledWith('jcode_prompt', expect.anything())
   })
 })
+
+describe('ACP runtime notices', () => {
+  it('routes a background notice to activity, not assistant answer text', async () => {
+    let callback: ((event: any) => void) | undefined
+    listenMock.mockImplementation(async (_name: string, handler: (event: any) => void) => {
+      callback = handler
+      return unlistenMock
+    })
+    const { subscribeStream } = await import('../src/utils/jcodeClient')
+    const onNotice = vi.fn()
+    const onText = vi.fn()
+    await subscribeStream('root', { onNotice, onText })
+    const update = { sessionUpdate: 'notice', severity: 'info', title: 'Background task', description: 'Worker finished' }
+    callback?.({ payload: { sessionId: 'root', event: { method: 'session/update', params: { sessionId: 'root', update } } } })
+    expect(onNotice).toHaveBeenCalledWith(update)
+    expect(onText).not.toHaveBeenCalled()
+  })
+})
