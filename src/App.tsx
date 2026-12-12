@@ -73,10 +73,11 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
     // Keep the last turn's real roster after the streaming record is committed.
     const latest = messages[messages.length - 1]
     const parts = stream ? stream.parts : latest?.info.role === 'assistant' ? latest.parts : []
-    return parts.filter((part): part is ToolPart => part.type === 'tool' && (isNativeSubagent(part) || isSwarmSpawnAttempt(part)))
+    return parts.filter((part): part is ToolPart => part.type === 'tool' && (isNativeSubagent(part) || isSwarmSpawnAttempt(part) || part.tool === 'jcode_notice'))
   }))
   const workers = swarmParts.filter(isNativeSubagent)
   const attempts = swarmParts.filter(isSwarmSpawnAttempt)
+  const notices = swarmParts.filter((part) => part.tool === 'jcode_notice')
   const hasPreviousTurn = useAppStore((s) => !!sessionId && (s.sessionMessages[sessionId] ?? []).some((message) => message.info.role === 'assistant'))
   const tasks = useTaskStore((s) => s.tasks)
   const projects = useWorkspaceStore((s) => s.projects)
@@ -155,7 +156,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
         <button onClick={onClose} className="h-7 w-7 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary" title="Close panel"><X size={16}/></button>
       </div>
 
-      {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} workers={workers} attempts={attempts} hasPreviousTurn={hasPreviousTurn} />}
+      {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} workers={workers} attempts={attempts} notices={notices} hasPreviousTurn={hasPreviousTurn} />}
       {project && <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2"><span className="text-[11px] text-text-secondary">Swarm mode</span><select aria-label="Project swarm mode" className="text-[11px] bg-surface-secondary border border-border rounded-md px-2 py-1" value={project.swarmMode ?? 'automatic'} onChange={(e) => { const swarmMode = e.target.value as 'automatic' | 'swarm'; if (codeMode) updateCodeProject(project.id, { swarmMode }); else updateProject(project.id, { swarmMode }) }}><option value="automatic">Automatic</option><option value="swarm">Request workers</option></select></div>}
       <section className="border-b border-border">
         <div className="px-3 py-2.5 flex items-center justify-between gap-2">
