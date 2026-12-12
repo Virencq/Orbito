@@ -1,3 +1,4 @@
+import { forgetRoster } from './swarmRoster'
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from './performanceDiagnostics';
@@ -356,6 +357,19 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
   };
 }
 
+// Swarm is a JCode TUI effort preset, not an ACP provider effort value.
+function projectDelegation(mode: 'automatic' | 'swarm') {
+  return [
+    mode === 'swarm'
+      ? 'PROJECT DELEGATION: Use native JCode workers for substantive project work unless the user forbids it. Report unavailable delegation or failed assignments.'
+      : 'PROJECT DELEGATION: Delegate when requested or when independent work benefits from parallel execution. Keep simple questions single-agent.',
+    'When delegating, use only exposed swarm actions and permissions. As root, check the current swarm roster once if supported. Reassign suitable idle workers in this project before spawning. Never infer availability from history or use unrelated sessions.',
+    'Give each worker a distinct named task with a concrete deliverable. For reviews, split evidence by scope (e.g. URL metadata table and content gap list). Preserve read-only constraints. Do not publish or edit without authorization.',
+    'For uncovered tasks dispatch workers immediately using one spawn call per worker. Follow the runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself.',
+    'Use one swarm await_members request per batch of actual active worker IDs when supported, not repeated status polling. For a background wait use bg action="list" status_filter="running" session_only=true and the exact task_id returned for that wait. Never retry a missing ID or guess one. Integrate results and verify conflicts.',
+  ].join(' ')
+}
+
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<{ text: string; error?: string }> {
   // Centralize global instruction injection so every JCode prompt path uses the
   // same saved file (chat, Code, and scheduled/background prompts).
@@ -380,12 +394,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
     options.systemPrompt?.trim() || '',
-    options.executionMode
-      ? (options.executionMode === 'swarm'
-          ? 'PROJECT DELEGATION: The user requested workers. For substantive work, first attempt to spawn a named JCode worker for an independent subtask unless the user explicitly forbids delegation. If delegation is unavailable, state why. '
-          : 'PROJECT DELEGATION: Delegate independent subtasks when parallel execution benefits the task, or when the user explicitly requests parallel workers. ') +
-        'Plan briefly; inspect only enough to identify independent lanes, then dispatch workers immediately before reading their assigned files yourself. Use one spawn call per worker: {"action":"spawn","label":"Firmware audit","tasks":["Inspect PWM setup","Report timing risks"],"prompt":"Read only; do not modify files."}. tasks is an array of strings for one worker. Give distinct, non-overlapping scopes and concise deliverables with file/line evidence. Follow the exposed runtime schema and permissions; use only as many workers as useful unless the user requests a count. Workers should use targeted searches and short file ranges, not duplicate full-repository scans or repeatedly read unchanged files. Keep your configured worker model/effort. While workers run, handle only your own independent work. Register one swarm await_members request for the actual worker session IDs; use mode all, not repeated status polling or repeated await registration. If a background wait is needed, call bg action="list" status_filter="running" session_only=true once and pass the exact task_id returned for that wait to bg action="wait". Never guess IDs. Never retry a missing ID; refresh the list once and use a newly verified match only. Integrate returned findings without repeating their investigations; verify only conflicts or high-risk claims. Avoid progress narration and repeated summaries. If a spawn fails, retry a corrected schema once (tasks is optional); report the exact failure and fallback. Keep trivial questions single-agent.'
-      : '',
+    options.executionMode ? projectDelegation(options.executionMode) : '',
     text,
   ].filter(Boolean)
   const finalPrompt = promptSections.join('\n\n')
@@ -469,6 +478,7 @@ export async function abortSession(sessionId: string) {
 }
 
 export async function deleteSession(sessionId: string) {
+  forgetRoster(sessionId)
   await invoke('jcode_close_session', { sessionId });
 }
 
@@ -476,6 +486,7 @@ export async function subscribeStream(sessionId: string, handlers: StreamHandler
   const unlisten = await listen<any>('jcode://event', (event) => {
     const payload = event.payload;
     if (payload?.sessionId !== sessionId) return;
+    if (payload.event?.method === 'session/closed') forgetRoster(sessionId)
     extractUpdate(payload.event, handlers);
   });
   return () => { unlisten(); };

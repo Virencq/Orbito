@@ -26,10 +26,18 @@ Use **Run until done** from the project workspace. The run stores the project ID
 - Transient execution failures are retried with bounded exponential backoff.
 - Runs can be paused and resumed from the project workspace.
 - A high continuation ceiling prevents accidental unbounded loops; a run can be resumed after it is reached.
-- Project runs use the project's JCode swarm setting: Automatic by default, or Always on.
+- Project runs use the project's JCode swarm setting: Automatic by default, or Request workers.
 
 ## Runtime boundary
 
 JCode owns coding execution and its internal swarm workers. Orbito owns the durable project-run record, retry/recovery lifecycle, user interaction, and project-level progress.
 
 **Availability note:** This scheduler runs inside the Orbito application. It resumes persisted work when Orbito is opened again, but it does not execute while the application and machine are shut down.
+
+## Verify worker reuse
+
+Select **Request workers** and ask for two independent deliverables, such as a page metadata table and a draft homepage introduction. Specify read-only access. Hover over a worker in **Swarm activity** to see its JCode session ID. A spawn request alone does not confirm a worker.
+
+In the same chat, ask the coordinator to give the idle metadata worker a follow-up task. Compare the ID on the next live update. A matching name alone does not establish reuse. JCode controls worker availability and can stop workers. Orbito requests reuse only when the runtime supports it. The terminal preset `/effort swarm` is not an ACP provider effort setting.
+
+Background workers are shown during their own execution cycle. Each **Run until done** cycle opens a fresh ACP session and closes it at the end. Project progress can survive a restart without retaining worker sessions.

@@ -1,3 +1,4 @@
+import { useRunRosters } from '../../utils/swarmRoster'
 import { useState, useEffect } from 'react'
 import type { ScheduledTask } from '../../types/task'
 import type { ToolPart } from '../../types'
@@ -37,7 +38,11 @@ function statusLabel(status: ScheduledTask['lastStatus']): string {
 }
 
 /** Lightweight project-run topology. It only renders workers represented by real task records. */
-export function SwarmActivityPanel({ tasks, liveChat = false, workers = [], attempts = [], notices = [], hasPreviousTurn = false }: SwarmActivityPanelProps) {
+export function SwarmActivityPanel({ tasks, liveChat = false, workers: chatWorkers = [], attempts = [], notices = [], hasPreviousTurn = false }: SwarmActivityPanelProps) {
+  const rosters = useRunRosters()
+  const background = tasks.flatMap(task => rosters[task.id]?.workers ?? [])
+  const workers = [...chatWorkers, ...background]
+  const isLive = (worker: ToolPart) => liveChat || background.includes(worker)
   const active = tasks.filter((task) => task.lastStatus === 'running')
   const queued = tasks.filter((task) => task.lastStatus === 'pending')
   const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
@@ -46,7 +51,7 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers = [], atte
   const isActive = liveChat || active.length > 0
   const needsAction = workers.filter((worker) => worker.state.status === 'error' ||
     (worker.args as { rosterState?: string })?.rosterState === 'requires_action')
-  const runningWorkers = liveChat ? workers.filter((worker) => worker.state.status === 'running') : []
+  const runningWorkers = workers.filter(worker => worker.state.status === 'running' && isLive(worker))
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!runningWorkers.length) return
@@ -100,16 +105,17 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers = [], atte
               {!workers.length && <div className="text-[10px] text-text-secondary">{failedAttempts.length === attempts.length ? 'No worker confirmed: spawn requests failed.' : 'No worker confirmed by JCode.'}</div>}
             </details>}
             {workers.map((worker) => {
-              const args = worker.args as { name?: string; description?: string; run_in_background?: boolean; rosterState?: string; stopReason?: string; startedAt?: number } | undefined
+              const live = isLive(worker)
+              const args = worker.args as { workerId?: string; name?: string; description?: string; run_in_background?: boolean; rosterState?: string; stopReason?: string; startedAt?: number } | undefined
               const running = worker.state.status === 'running'
               const queued = worker.state.status === 'pending'
               const failed = worker.state.status === 'error'
               const submitted = worker.state.status === 'completed' && args?.run_in_background
-              const label = args?.stopReason === 'cancelled' ? 'Stopped' : args?.rosterState === 'requires_action' ? 'Needs action' : running ? (liveChat ? 'Running' : 'Last seen running') : failed ? 'Failed' : args?.rosterState === 'idle' && !args.stopReason ? 'Idle' : args?.rosterState === 'unknown' ? 'Unknown' : queued ? 'Queued' : submitted ? 'Dispatched' : 'Completed'
-              return <div key={worker.id} className="relative flex items-center gap-2 rounded-md px-1 py-1.5 before:absolute before:-left-3 before:top-1/2 before:h-px before:w-3 before:bg-cyan-500/30">
-                <span className={`h-6 w-6 shrink-0 grid place-items-center rounded-full border ${running ? 'border-cyan-300/50 bg-cyan-300/10' : 'border-[#465257]'}`}><span className={`h-2 w-2 rounded-full ${running && liveChat ? 'bg-cyan-300 motion-safe:animate-pulse' : failed ? 'bg-red-400' : queued || submitted ? 'bg-[#78858a]' : 'bg-emerald-400'}`}/></span>
+              const label = args?.stopReason === 'cancelled' ? 'Stopped' : args?.rosterState === 'requires_action' ? 'Needs action' : running ? (live ? 'Running' : 'Last seen running') : failed ? 'Failed' : args?.rosterState === 'idle' && !args.stopReason ? 'Idle' : args?.rosterState === 'unknown' ? 'Unknown' : queued ? 'Queued' : submitted ? 'Dispatched' : 'Completed'
+              return <div key={worker.id} title={args?.workerId} className="relative flex items-center gap-2 rounded-md px-1 py-1.5 before:absolute before:-left-3 before:top-1/2 before:h-px before:w-3 before:bg-cyan-500/30">
+                <span className={`h-6 w-6 shrink-0 grid place-items-center rounded-full border ${running ? 'border-cyan-300/50 bg-cyan-300/10' : 'border-[#465257]'}`}><span className={`h-2 w-2 rounded-full ${running && live ? 'bg-cyan-300 motion-safe:animate-pulse' : failed ? 'bg-red-400' : queued || submitted ? 'bg-[#78858a]' : 'bg-emerald-400'}`}/></span>
                 <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-medium text-text">{args?.name || worker.name || 'JCode subagent'}</span><span className="block truncate text-[10px] text-text-secondary">{typeof worker.result === 'string' ? worker.result : args?.description || 'Delegated task'}</span></span>
-                <span className="text-[9px] text-text-secondary">{label}{running && liveChat && args?.startedAt ? ' · ' + Math.max(0, Math.floor((now - args.startedAt) / 1000)) + 's' : ''}</span>
+                <span className="text-[9px] text-text-secondary">{label}{running && live && args?.startedAt ? ' · ' + Math.max(0, Math.floor((now - args.startedAt) / 1000)) + 's' : ''}</span>
               </div>
             })}
             {notices.length > 0 && <details className="rounded-md px-1 py-1 text-[10px] text-text-secondary">
@@ -129,7 +135,7 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers = [], atte
                     <span className={`h-2 w-2 rounded-full ${running ? 'bg-cyan-300 motion-safe:animate-pulse' : waiting ? 'bg-amber-300' : failed ? 'bg-red-400' : task.lastStatus === 'completed' ? 'bg-emerald-400' : 'bg-[#78858a]'}`} />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[11px] font-medium text-text">{task.agentRuntime?.agentName || 'JCode worker'}</span>
+                    <span className="block truncate text-[11px] font-medium text-text">{task.agentRuntime?.agentName || 'Project run'}</span>
                     <span className="block truncate text-[10px] text-text-secondary">{task.lastProgress || task.name}</span>
                   </span>
                   <span className={`shrink-0 text-[9px] ${running ? 'text-cyan-300' : waiting || failed ? 'text-amber-300' : 'text-text-secondary'}`}>{statusLabel(task.lastStatus)}</span>
@@ -146,7 +152,7 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers = [], atte
         <span>{queued.length} queued</span>
         <span>{attention.length + failedAttempts.length + needsAction.length} needs attention</span>
       </div>
-      <p className="mt-2 text-[10px] leading-4 text-text-tertiary">Live ACP roster · last observed status retained.</p>
+      <p className="mt-2 text-[10px] leading-4 text-text-tertiary">JCode roster · hover over a worker for its session ID.</p>
     </section>
   )
 }

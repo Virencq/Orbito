@@ -1,3 +1,4 @@
+import { workerPart } from '../../utils/swarmRoster'
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
@@ -255,22 +256,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       onSubagent: (update) => {
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
-        const id = 'swarm-worker-' + update.sessionId
-        const prior = sm.parts.find((part) => part.type === 'tool' && part.id === id)
-        const old = prior?.type === 'tool' ? prior.args as { name?: string; description?: string; rosterState?: string; stopReason?: string } : undefined
-        const rosterState = update.state?.state ?? old?.rosterState ?? 'unknown'
-        const stopReason = update.state ? update.state.stopReason : old?.stopReason
-        const label = update.title === null ? undefined : update.title ?? old?.name
-        const description = update.description === null ? undefined : update.description ?? old?.description
-        const state = rosterState === 'running' ? { status: 'running' as const }
-          : stopReason === 'error' ? { status: 'error' as const, error: 'Worker reported an error' }
-          : stopReason === 'end_turn' ? { status: 'completed' as const }
-          : { status: 'pending' as const }
-        useAppStore.getState().updateStreamingPart(sid, id, {
-          id, type: 'tool', name: label || 'JCode worker', tool: 'swarm_worker', callID: id,
-          args: { name: label, description, rosterState, stopReason, startedAt: (old as { startedAt?: number } | undefined)?.startedAt ?? Date.now() }, state,
-          sessionID: sid, messageID: sm.messageID,
-        })
+        const part = workerPart(jcodeSessionId, sid, sm.messageID, update)
+        useAppStore.getState().updateStreamingPart(sid, part.id, part)
       },
       onNotice: (notice) => {
         flushPendingText(sid)

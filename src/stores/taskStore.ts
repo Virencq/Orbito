@@ -1,3 +1,4 @@
+import { endRunRoster, reportRunWorker } from '../utils/swarmRoster'
 import { create } from 'zustand'
 import type { ScheduledTask, TaskExecution, TaskSchedule, TaskDelivery, TaskAgentRuntime } from '../types/task'
 import { nextScheduledRunAt } from '../types/task'
@@ -125,6 +126,7 @@ async function executeTask(task: ScheduledTask, context: string[] = [], onApprov
   let output = ''
   const unsubscribe = await JCode.subscribeStream(session.id, {
     onText: (_partId, delta) => { output += delta },
+    onSubagent: task.runUntilComplete ? update => reportRunWorker(task.id, session.id, update) : undefined,
     onToolApproval: (request) => onApproval?.(request, session.id),
   })
 
@@ -140,6 +142,7 @@ async function executeTask(task: ScheduledTask, context: string[] = [], onApprov
     return output || result.text || ''
   } finally {
     unsubscribe()
+    endRunRoster(task.id, session.id)
     activeProjectRunSessions.delete(task.id)
     await JCode.deleteSession(session.id).catch(() => {})
   }

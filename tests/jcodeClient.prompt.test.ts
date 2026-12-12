@@ -184,6 +184,8 @@ describe('transparent JCode requests', () => {
     const calls = invokeMock.mock.calls.filter(([name]) => name === 'jcode_prompt')
     expect(calls).toHaveLength(1)
     expect(calls[0][1].prompt).toContain('one spawn call per worker')
+    expect(calls[0][1].prompt).toContain('Reassign suitable idle workers')
+    expect(calls[0][1].prompt).toContain('Preserve read-only constraints')
     expect(calls[0][1].prompt).toContain('tasks is an array of strings')
     expect(calls[0][1].prompt).toContain('dispatch workers immediately')
     expect(calls[0][1].prompt).toContain('one swarm await_members request')
