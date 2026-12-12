@@ -69,6 +69,7 @@ export interface StreamHandlers {
   onMcpToolRequest?: (request: any) => void;
   onStatus?: (status: ContextStatus) => void;
   onDone?: () => void;
+  onNotice?: (notice: { title: string; description?: string; severity?: string }) => void;
   onSubagent?: (update: { sessionId: string; title?: string | null; description?: string | null; state?: { state?: string; stopReason?: string } }) => void;
 }
 
@@ -115,7 +116,9 @@ function extractUpdate(event: any, handlers: StreamHandlers) {
     const update = p.update ?? p;
     const kind = update?.sessionUpdate || update?.type || '';
 
-    if (kind === 'subagent_update' && typeof update.sessionId === 'string') {
+    if (kind === 'notice' && typeof update.title === 'string') {
+      handlers.onNotice?.(update);
+    } else if (kind === 'subagent_update' && typeof update.sessionId === 'string') {
       handlers.onSubagent?.(update);
     } else if (kind === 'agent_message_chunk' || kind.includes('text')) {
       const text = extractText(update);
@@ -381,7 +384,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       ? (options.executionMode === 'swarm'
           ? 'PROJECT DELEGATION: The user requested workers. For substantive work, first attempt to spawn a named JCode worker for an independent subtask unless the user explicitly forbids delegation. If delegation is unavailable, state why. '
           : 'PROJECT DELEGATION: Delegate independent subtasks when parallel execution benefits the task, or when the user explicitly requests parallel workers. ') +
-        'Use the runtime swarm tool with one spawn call per worker. Required shape: {"action":"spawn","label":"Firmware audit","tasks":["Inspect PWM setup","Report timing risks"],"prompt":"Read only; do not modify files."}. tasks is an array of strings for ONE worker, never an array of worker objects. Use distinct labels. If the tool rejects tasks, retry once with just action, label and prompt (tasks is optional in the current native schema). Follow the actual exposed schema if the installed runtime differs. Carry user read-only and other constraints into each worker lane; preserve permissions. Use the native swarm interface to collect worker results. Worker session IDs and tool call IDs are not background task IDs. For a background wait, first call bg action="list" status_filter="running" session_only=true and pass the exact task_id of the matching task to bg action="wait". Never invent an await-session ID or guess using latest. On Task not found or a missing task_id, refresh the session list once. Never retry a missing ID. If no match exists, check completed results or worker status and report any unverified result. Integrate verified findings. If a spawn fails, inspect the exact error and retry only a corrected payload once; report the exact failure and any fallback honestly. Keep trivial questions single-agent.'
+        'Plan briefly; inspect only enough to identify independent lanes, then dispatch workers immediately before reading their assigned files yourself. Use one spawn call per worker: {"action":"spawn","label":"Firmware audit","tasks":["Inspect PWM setup","Report timing risks"],"prompt":"Read only; do not modify files."}. tasks is an array of strings for one worker. Give distinct, non-overlapping scopes and concise deliverables with file/line evidence. Follow the exposed runtime schema and permissions; use only as many workers as useful unless the user requests a count. Workers should use targeted searches and short file ranges, not duplicate full-repository scans or repeatedly read unchanged files. Keep your configured worker model/effort. While workers run, handle only your own independent work. Register one swarm await_members request for the actual worker session IDs; use mode all, not repeated status polling or repeated await registration. If a background wait is needed, list running session-only bg tasks once and use the exact returned task_id with bg wait; never guess IDs. Refresh once only if the ID disappears. Integrate returned findings without repeating their investigations; verify only conflicts or high-risk claims. Avoid progress narration and repeated summaries. If a spawn fails, retry a corrected schema once (tasks is optional); report the exact failure and fallback. Keep trivial questions single-agent.'
       : '',
     text,
   ].filter(Boolean)
