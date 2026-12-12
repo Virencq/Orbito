@@ -272,6 +272,22 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           sessionID: sid, messageID: sm.messageID,
         })
       },
+      onNotice: (notice) => {
+        const sm = useAppStore.getState().streamingMessage[sid]
+        if (!sm) return
+        // ACP notices are runtime activity, not assistant answer text.
+        const title = notice.title
+        const description = notice.description || ''
+        const lastNotice = sm.parts.filter((part) => part.type === 'tool' && part.tool === 'jcode_notice').slice(-1)[0]
+        if (lastNotice?.type === 'tool' && lastNotice.name === title && lastNotice.result === description) return
+        const id = 'jcode-notice-' + Math.random().toString(36).slice(2)
+        useAppStore.getState().updateStreamingPart(sid, id, {
+          id, type: 'tool', name: title, tool: 'jcode_notice', callID: id,
+          args: { severity: notice.severity }, result: description,
+          state: { status: 'completed', output: description },
+          sessionID: sid, messageID: sm.messageID,
+        })
+      },
       onToolApproval: (request) => {
         flushPendingText(sid)
         useApprovals.setState({ [sid]: { ...request, piSessionId: jcodeSessionId } })
