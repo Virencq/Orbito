@@ -273,6 +273,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         })
       },
       onNotice: (notice) => {
+        flushPendingText(sid)
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
         // ACP notices are runtime activity, not assistant answer text.
