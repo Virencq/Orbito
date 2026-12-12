@@ -47,3 +47,15 @@ describe('database session identity', () => {
     )
   })
 })
+
+it('leaves the original history intact when the edited pair cannot be saved', async () => {
+  const db = await import('../src/utils/database')
+  const message = (id: string) => ({
+    info: { id, sessionID: 'session', role: 'user' as const, time: { created: 1 } }, parts: [],
+  })
+  execute.mockReset().mockRejectedValueOnce(new Error('disk full'))
+  await expect(db.saveEditedTurn('session', [message('original')], message('new'), message('answer')))
+    .rejects.toThrow('disk full')
+  expect(execute).toHaveBeenCalledOnce()
+  expect(execute.mock.calls[0][0]).toContain('INSERT INTO messages')
+})

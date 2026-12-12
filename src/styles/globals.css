@@ -974,3 +974,25 @@ button {
 .dark .code-workspace button:disabled {
   color: var(--color-text-tertiary);
 }
+
+/* A narrow Code pane should keep the composer usable with either drawer open. */
+.code-workspace { container-type: inline-size; }
+@container (max-width: 1140px) {
+  .code-workspace > main > aside:last-child {
+    position: absolute;
+    inset: 0 0 0 auto;
+    max-width: 100%;
+    z-index: 22;
+    box-shadow: -6px 0 18px rgb(0 0 0 / 10%);
+  }
+}
+@container (max-width: 680px) {
+  .code-workspace > main > aside:first-child {
+    position: absolute;
+    inset: 0 auto 0 0;
+    max-width: 100%;
+    z-index: 21;
+    box-shadow: 6px 0 18px rgb(0 0 0 / 10%);
+  }
+  .code-workspace > header > div:last-child { margin-left: 0; width: 100%; }
+}

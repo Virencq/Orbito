@@ -21,25 +21,10 @@ export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
   const wasAtBottomRef = useRef(true)
   const previousSessionRef = useRef(sessionId)
   const previousMessageCountRef = useRef(0)
-  const groupedMessages = useMemo(() => {
-    const rawMessages = [...messages]
-    if (streamingMessage?.isStreaming && streamingMessage.parts.length > 0) {
-      rawMessages.push({
-        info: {
-          id: streamingMessage.messageID,
-          sessionID: sessionId,
-          role: 'assistant' as const,
-          time: { created: 0 },
-        },
-        parts: streamingMessage.parts,
-      })
-    }
-
-    if (rawMessages.length === 0) return []
-
+  const history = useMemo(() => {
     // Merge consecutive assistant messages into one visual bubble.
     const result: KiloMessage[] = []
-    for (const msg of rawMessages) {
+    for (const msg of messages) {
       const last = result[result.length - 1]
       if (last && last.info.role === 'assistant' && msg.info.role === 'assistant') {
         result[result.length - 1] = {
@@ -61,10 +46,21 @@ export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
       }
     }
     return result
-  }, [messages, streamingMessage, sessionId])
+  }, [messages])
 
-  const groupedMessageCount = groupedMessages.length
-  const lastMessageRole = groupedMessages[groupedMessages.length - 1]?.info.role
+  // Keep the completed tree stable while the last bubble streams.
+  const tail = history[history.length - 1]
+  const stableRows = useMemo(() => history.slice(0, -1).map((message) => (
+    <MessageItem key={message.info.id} message={message} onEdit={onEdit} onDelete={onDelete} />
+  )), [history, onEdit, onDelete])
+  const live: KiloMessage | undefined = streamingMessage?.isStreaming && streamingMessage.parts.length
+    ? { info: { id: streamingMessage.messageID, sessionID: sessionId, role: 'assistant', time: { created: 0 } }, parts: streamingMessage.parts }
+    : undefined
+  const merge = !!live && tail?.info.role === 'assistant'
+  const last = merge ? { ...tail, parts: [...tail.parts, ...live.parts] } : live ?? tail
+
+  const groupedMessageCount = history.length + (live && !merge ? 1 : 0)
+  const lastMessageRole = last?.info.role
 
   const updateBottomState = useCallback(() => {
     const element = scrollRef.current
@@ -127,7 +123,7 @@ export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
 
   const isWaitingForFirstEvent = !!streamingMessage?.isStreaming && streamingMessage.parts.length === 0
 
-  if (groupedMessages.length === 0 && !isWaitingForFirstEvent) {
+  if (groupedMessageCount === 0 && !isWaitingForFirstEvent) {
     return null
   }
 
@@ -142,22 +138,9 @@ export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
         aria-live={streamingMessage?.isStreaming ? 'off' : 'polite'}
       >
         <div ref={contentRef} className="px-2 sm:px-3">
-          {groupedMessages.map((message, index) => {
-            const isStreaming =
-              !!streamingMessage?.isStreaming &&
-              index === groupedMessages.length - 1 &&
-              message.info.role === 'assistant'
-
-            return (
-              <MessageItem
-                key={message.info.id}
-                message={message}
-                isStreaming={isStreaming}
-                onEdit={onEdit}
-                onDelete={onDelete}
-              />
-            )
-          })}
+          {stableRows}
+          {live && !merge && tail && <MessageItem key={tail.info.id} message={tail} onEdit={onEdit} onDelete={onDelete} />}
+          {last && <MessageItem key={last.info.id} message={last} isStreaming={!!live} onEdit={onEdit} onDelete={onDelete} />}
           {isWaitingForFirstEvent && (
             <div className="flex items-center gap-2 px-3 py-4 text-[13px] text-text-secondary" role="status" aria-live="polite">
               <LoaderCircle size={15} className="shrink-0 animate-spin text-accent" aria-hidden="true" />

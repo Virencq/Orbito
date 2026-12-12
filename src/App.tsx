@@ -156,7 +156,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
       </div>
 
       {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} workers={workers} attempts={attempts} hasPreviousTurn={hasPreviousTurn} />}
-      {project && <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2"><span className="text-[11px] text-text-secondary">Swarm mode</span><select aria-label="Project swarm mode" className="text-[11px] bg-surface-secondary border border-border rounded-md px-2 py-1" value={project.swarmMode ?? 'automatic'} onChange={(e) => { const swarmMode = e.target.value as 'automatic' | 'swarm'; if (codeMode) updateCodeProject(project.id, { swarmMode }); else updateProject(project.id, { swarmMode }) }}><option value="automatic">Automatic</option><option value="swarm">Always on</option></select></div>}
+      {project && <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2"><span className="text-[11px] text-text-secondary">Swarm mode</span><select aria-label="Project swarm mode" className="text-[11px] bg-surface-secondary border border-border rounded-md px-2 py-1" value={project.swarmMode ?? 'automatic'} onChange={(e) => { const swarmMode = e.target.value as 'automatic' | 'swarm'; if (codeMode) updateCodeProject(project.id, { swarmMode }); else updateProject(project.id, { swarmMode }) }}><option value="automatic">Automatic</option><option value="swarm">Request workers</option></select></div>}
       <section className="border-b border-border">
         <div className="px-3 py-2.5 flex items-center justify-between gap-2">
           <div className="min-w-0">
@@ -317,6 +317,15 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('cowork-sidebar-open') !== 'false')
   const [codeMode, setCodeMode] = useState(() => localStorage.getItem('cowork-code-mode') === 'true')
   const [hasVisitedCode, setHasVisitedCode] = useState(() => localStorage.getItem('cowork-code-mode') === 'true')
+  const [viewport, setViewport] = useState(window.innerWidth)
+  useEffect(() => {
+    const resize = () => setViewport(window.innerWidth)
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [])
+  const left = sidebarOpen ? Math.min(300, Math.max(176, leftWidth)) : 0
+  const available = viewport - left - 420
+  const panelWidth = Math.min(rightWidth, Math.floor(viewport * .45), available)
   const [pageHistory, setPageHistory] = useState<Page[]>(['chat'])
   const [historyIndex, setHistoryIndex] = useState(0)
 
@@ -454,11 +463,11 @@ function App() {
       const hydrationStartedAt = startPerformanceTimer()
       await useAppStore.getState().loadFromDb()
       // Restore OS-protected provider secrets only after persisted store state is hydrated.
-      await Promise.allSettled([
+      const secretsReady = Promise.allSettled([
         useAppStore.getState().hydrateProviderSecrets(),
         useWebSearchStore.getState().hydrateProviderSecrets(),
       ])
-      recordPerformance('startup.store-hydration.complete', { durationMs: elapsedPerformanceMs(hydrationStartedAt) })
+      void secretsReady.then(() => recordPerformance('startup.store-hydration.complete', { durationMs: elapsedPerformanceMs(hydrationStartedAt) }))
       // If the persisted active project pointed to a session that no longer
       // exists in SQLite, reconcile it by creating one fresh session for that
       // project after the database is ready.
@@ -470,6 +479,7 @@ function App() {
         activateCodeProject(activeCodeProject)
       }
       const state = useAppStore.getState()
+      const codeHistory = state.codeActiveSessionId ? state.loadMessages(state.codeActiveSessionId) : undefined
       if (state.activeSessionId) {
         const activeMessagesStartedAt = startPerformanceTimer()
         await state.loadMessages(state.activeSessionId)
@@ -479,9 +489,10 @@ function App() {
       // SQLite is initialized, even if CodeWorkspace mounted before startup finished.
       if (state.codeActiveSessionId) {
         const codeMessagesStartedAt = startPerformanceTimer()
-        await state.loadMessages(state.codeActiveSessionId)
+        await codeHistory
         recordPerformance('startup.active-code-history.complete', { durationMs: elapsedPerformanceMs(codeMessagesStartedAt), messageCount: useAppStore.getState().sessionMessages[state.codeActiveSessionId]?.length ?? 0 })
       }
+      await secretsReady
       recordPerformance('startup.hydration.complete', { durationMs: elapsedPerformanceMs(startupStartedAt) })
       scheduleBackgroundDiscovery()
     }).catch((error) => {
@@ -499,12 +510,7 @@ function App() {
     setShowSettings(false)
     setSettingsInitialTab('provider')
 
-    const state = useAppStore.getState()
-    const currentId = state.activeSessionId
-    // Do not persist a blank task. Create a session only when the first prompt is sent.
-    if (currentId && (state.sessionMessages[currentId]?.length ?? 0) === 0) {
-      state.deleteSession(currentId)
-    }
+    // A missing message list can mean a pending or failed database read.
     setActiveSession(null)
     setQueuedProjectPrompt(null)
     setSelectedProject(null)
@@ -520,7 +526,10 @@ function App() {
     <div className="h-screen w-screen overflow-hidden bg-bg text-text">
       <OrbitoTitleBar
         onToggleSidebar={() => setSidebarOpen((open) => !open)}
-        onToggleRightPanel={() => setRightOpen((open) => !open)}
+        onToggleRightPanel={() => {
+          if (available < 200) { setSidebarOpen(false); setRightOpen(true) }
+          else setRightOpen((open) => !open)
+        }}
         onBack={() => {
           if (historyIndex <= 0) return
           const next = historyIndex - 1
@@ -535,7 +544,7 @@ function App() {
         }}
       />
       <div className="h-full flex">
-        <LeftNav width={sidebarOpen ? leftWidth : 0} onWidth={setLeftWidth} page={page} onPage={navigateToPage} onNew={newTask} onSettings={() => setShowSettings(true)} codeMode={codeMode} onCode={() => { setHasVisitedCode(true); setCodeMode(true); setPage('chat') }} onCowork={() => { setCodeMode(false); setPage('chat') }} />
+        <LeftNav width={left} onWidth={setLeftWidth} page={page} onPage={navigateToPage} onNew={newTask} onSettings={() => setShowSettings(true)} codeMode={codeMode} onCode={() => { setHasVisitedCode(true); setCodeMode(true); setPage('chat') }} onCowork={() => { setCodeMode(false); setPage('chat') }} />
         <main className="relative min-w-0 flex-1 pt-11 flex flex-col bg-bg">
           
           <div className="min-h-0 flex-1 flex">
@@ -624,12 +633,12 @@ function App() {
                 navigateToPage('chat')
               }} /></Suspense>}
             </div>
-            {page === 'chat' && rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && activeCoworkProject)) && <RightPanel width={rightWidth} onWidth={setRightWidth} onClose={() => setRightOpen(false)} onAddScheduled={() => navigateToPage('tasks')} codeMode={codeMode} />}
+            {page === 'chat' && panelWidth >= 200 && rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && activeCoworkProject)) && <RightPanel width={panelWidth} onWidth={setRightWidth} onClose={() => setRightOpen(false)} onAddScheduled={() => navigateToPage('tasks')} codeMode={codeMode} />}
           </div>
         </main>
       </div>
-      {page === 'chat' && !rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && activeCoworkProject)) && (
-        <button onClick={() => setRightOpen(true)} className="fixed right-4 top-14 z-40 h-9 w-9 rounded-lg border border-border bg-surface shadow-sm grid place-items-center text-text-secondary"><ChevronRight size={16}/></button>
+      {page === 'chat' && (!rightOpen || available < 200) && ((codeMode && !!activeCodeProjectId) || (!codeMode && activeCoworkProject)) && (
+        <button aria-label="Show project panel" onClick={() => { if (available < 200) setSidebarOpen(false); setRightOpen(true) }} className="fixed right-4 top-14 z-40 h-9 w-9 rounded-lg border border-border bg-surface shadow-sm grid place-items-center text-text-secondary"><ChevronRight size={16}/></button>
       )}
       {showSettings && (
         <Suspense fallback={null}>

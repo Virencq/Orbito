@@ -179,3 +179,22 @@ export async function setSetting(key: string, value: string): Promise<void> {
   )
 }
 
+
+// Save both rows in one SQLite statement before retiring any original history.
+// A failed insert leaves the previous conversation untouched.
+export async function saveEditedTurn(sessionId: string, previous: KiloMessage[], user: KiloMessage, answer: KiloMessage) {
+  const d = await getDatabase()
+  const now = Date.now()
+  const rows = [user, answer].flatMap(({ info, parts }) =>
+    [info.id, sessionId, info.role, JSON.stringify(parts), JSON.stringify(info), now])
+  await d.execute(
+    'INSERT INTO messages (id, session_id, role, parts, info, created_at) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)',
+    rows,
+  )
+  try {
+    await deleteMessagesByIds(previous.map((message) => message.info.id))
+  } catch (error) {
+    await deleteMessagesByIds([user.info.id, answer.info.id])
+    throw error
+  }
+}

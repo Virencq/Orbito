@@ -19,7 +19,21 @@ export interface ProjectInstructionFile {
  * their contents differ so callers can show the sources and preserve each file.
  * Callers can de-duplicate prompt content separately while still showing every source.
  */
-export async function readProjectInstructionFiles(directory: string): Promise<ProjectInstructionFile[]> {
+const pendingReads = new Map<string, Promise<ProjectInstructionFile[]>>()
+
+export function readProjectInstructionFiles(directory: string): Promise<ProjectInstructionFile[]> {
+  // Coalesce simultaneous panel and prompt requests. Never reuse a completed
+  // read across prompts because editors outside Orbito may change instructions.
+  const pending = pendingReads.get(directory)
+  if (pending) return pending
+  const read = loadInstructionFiles(directory).finally(() => {
+    if (pendingReads.get(directory) === read) pendingReads.delete(directory)
+  })
+  pendingReads.set(directory, read)
+  return read
+}
+
+async function loadInstructionFiles(directory: string): Promise<ProjectInstructionFile[]> {
   const uniqueFiles = PROJECT_INSTRUCTION_FILE_NAMES
     .map((name) => ({ name, path: joinPath(directory, name) }))
     .filter((file, index, files) =>
@@ -62,5 +76,6 @@ export async function saveProjectInstructionFile(
     ?? 'JCODE.md'
   const path = joinPath(directory, targetName)
   await invoke('write_text_file', { path, content })
+  pendingReads.delete(directory)
   return { name: targetName, path, content }
 }

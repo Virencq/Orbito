@@ -206,3 +206,27 @@ describe('ACP swarm roster', () => {
     expect(onText).not.toHaveBeenCalled()
   })
 })
+
+describe('prepared project sessions', () => {
+  it('claims a matching process once and closes abandoned processes', async () => {
+    const client = await import('../src/utils/jcodeClient')
+    invokeMock.mockReset().mockResolvedValueOnce('unused').mockResolvedValueOnce('claimed')
+    client.prepareProjectSession('A', '/a')
+    client.prepareProjectSession('B', '/b')
+    expect(await client.takeProjectSession('B', '/b')).toEqual({ id: 'claimed' })
+    client.releasePreparedSession('B')
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_close_session', { sessionId: 'unused' }))
+    expect(invokeMock).not.toHaveBeenCalledWith('jcode_close_session', { sessionId: 'claimed' })
+  })
+
+  it('does not dispatch a prompt cancelled during preparation', async () => {
+    const client = await import('../src/utils/jcodeClient')
+    invokeMock.mockReset().mockResolvedValue({ content: '' })
+    listenMock.mockReset().mockResolvedValue(unlistenMock)
+    const controller = new AbortController()
+    controller.abort()
+    const result = await client.prompt('local', 'hello', { signal: controller.signal })
+    expect(result.error).toBe('Cancelled')
+    expect(invokeMock).not.toHaveBeenCalledWith('jcode_prompt', expect.anything())
+  })
+})

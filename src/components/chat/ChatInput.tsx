@@ -43,7 +43,12 @@ export interface ImageAttachment {
   mimeType: string
 }
 
+// Keep unsent text in memory only, across project and workspace switches.
+const drafts = new Map<string, string>()
+
 interface ChatInputProps {
+  canSubmit?: () => boolean
+  draftKey?: string
   onSubmit: (content: string, images?: ImageAttachment[]) => void
   onAbort?: () => void
   isStreaming?: boolean
@@ -60,11 +65,18 @@ export function ChatInput({
   disabled = false,
   placeholder,
   variant = 'default',
+  draftKey,
+  canSubmit,
   draftValue = null,
 }: ChatInputProps) {
   const { t, i18n } = useTranslation()
   const handsfreeEnabled = useAppStore((state) => state.handsfreeEnabled)
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(() => draftKey ? drafts.get(draftKey) ?? '' : '')
+  useLayoutEffect(() => {
+    if (!draftKey) return
+    if (input) drafts.set(draftKey, input)
+    else drafts.delete(draftKey)
+  }, [draftKey, input])
   const {
     attachments,
     isDragOver,
@@ -135,7 +147,7 @@ export function ChatInput({
 
   const submitWithAttachments = useCallback(() => {
     if (dictation?.recording || dictationBusy || realtimeMode || realtimeBusy) return
-    if (!input.trim() && attachments.length === 0) return
+    if (disabled || isStreaming || canSubmit?.() === false || (!input.trim() && attachments.length === 0)) return
 
     const parts: string[] = []
     const images: ImageAttachment[] = []
@@ -153,10 +165,11 @@ export function ChatInput({
     if (userText) parts.push(userText)
 
     clearAttachments()
+    if (draftKey) drafts.delete(draftKey)
 
     onSubmit(parts.join('\n'), images.length > 0 ? images : undefined)
     setInput('')
-  }, [input, attachments, onSubmit, clearAttachments, dictation?.recording, dictationBusy, realtimeMode, realtimeBusy])
+  }, [input, attachments, onSubmit, clearAttachments, disabled, isStreaming, draftKey, canSubmit, dictation?.recording, dictationBusy, realtimeMode, realtimeBusy])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

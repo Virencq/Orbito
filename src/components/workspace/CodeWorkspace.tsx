@@ -21,6 +21,13 @@ export function CodeWorkspace() {
   const closePreview = useFilePreviewStore((s) => s.closePreview)
   const [showFiles, setShowFiles] = useState(false)
   const [showRunPanel, setShowRunPanel] = useState(false)
+  useEffect(() => {
+    setShowRunPanel(false)
+    setRunGoal('')
+    setRunCriteria('')
+    setRunResponse('')
+    closePreview()
+  }, [activeCodeProjectId, closePreview])
   const [runGoal, setRunGoal] = useState('')
   const [runCriteria, setRunCriteria] = useState('')
   const [runResponse, setRunResponse] = useState('')
@@ -69,7 +76,7 @@ export function CodeWorkspace() {
 
   return (
     <div className="code-workspace h-full min-h-0 min-w-0 flex-1 flex flex-col overflow-hidden bg-bg text-text">
-      <header className="h-12 shrink-0 border-b border-border bg-surface flex items-center px-4">
+      <header className="min-h-12 shrink-0 border-b border-border bg-surface flex flex-wrap items-center gap-y-1 px-3 py-1">
         <div className="h-6 w-px bg-[#e8e3de] mr-3" />
 
         <div className="flex items-center gap-2 min-w-0">
@@ -86,13 +93,13 @@ export function CodeWorkspace() {
           </div>
         </div>
 
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1.5">
           {activeCodeProject && (
             <>
             <label className="mr-1 flex items-center gap-1.5 text-[11px] text-[#756b62]">
               <Users size={13}/><span>Swarm</span>
               <select aria-label="Project coding swarm mode" value={activeCodeProject.swarmMode ?? 'automatic'} onChange={(event) => useWorkspaceStore.getState().updateCodeProject(activeCodeProject.id, { swarmMode: event.target.value as 'automatic' | 'swarm' })} className="h-8 rounded-md border border-[#e2ddd7] bg-white px-2 text-[11px] text-[#403a34]">
-                <option value="automatic">Automatic</option><option value="swarm">Always on</option>
+                <option value="automatic">Automatic</option><option value="swarm">Request workers</option>
               </select>
             </label>
             {activeProjectRun && <span className="max-w-[150px] truncate text-[10px] text-[#81786f]" title={activeProjectRun.lastProgress || activeProjectRun.lastStatus}>{activeProjectRun.lastStatus === 'running' ? 'Working' : activeProjectRun.lastStatus === 'pending' ? 'Queued' : activeProjectRun.lastStatus === 'completed' ? 'Completed' : activeProjectRun.lastStatus === 'waiting_for_approval' ? 'Needs input' : activeProjectRun.lastStatus} · {activeProjectRun.continuationAttempts || 0}</span>}
@@ -130,7 +137,7 @@ export function CodeWorkspace() {
           <div className="mt-3 flex justify-end"><button disabled={!runGoal.trim()} onClick={async () => { await startProjectRun({ projectId: activeCodeProject.id, name: activeCodeProject.name, goal: runGoal.trim(), acceptanceCriteria: runCriteria.trim(), workspaceDir: activeCodeProject.path, swarmMode: activeCodeProject.swarmMode ?? 'automatic' }); setRunGoal(''); setRunCriteria(''); setShowRunPanel(false) }} className="rounded-lg bg-[#302c28] px-3 py-2 text-[11px] text-white disabled:opacity-40">Start persistent run</button></div>
         </div>
       )}
-      <main className="min-h-0 min-w-0 h-full flex-1 flex overflow-hidden bg-bg">
+      <main className="relative min-h-0 min-w-0 h-full flex-1 flex overflow-hidden bg-bg">
         {showFiles && workspaceDir && (
           <aside className="w-[260px] shrink-0 border-r border-[#e8e3de] bg-[#fcfbfa] flex flex-col">
             <div className="h-10 shrink-0 px-3 border-b border-[#eee9e4] flex items-center justify-between">

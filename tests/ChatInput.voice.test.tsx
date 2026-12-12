@@ -60,3 +60,29 @@ describe('ChatInput local dictation', () => {
   })
 
 })
+
+it('isolates drafts by chat, restores text and clears sent drafts', () => {
+  const send = vi.fn()
+  const composer = (key: string) => <ChatInput key={key} draftKey={key} onSubmit={send} />
+  const { rerender } = render(composer('code/A'))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'draft for A' } })
+  rerender(composer('code/B'))
+  expect(screen.getByRole('textbox')).toHaveValue('')
+  rerender(composer('code/A'))
+  expect(screen.getByRole('textbox')).toHaveValue('draft for A')
+  fireEvent.submit(screen.getByRole('textbox').closest('form')!)
+  expect(send).toHaveBeenCalledOnce()
+  rerender(composer('code/B'))
+  rerender(composer('code/A'))
+  expect(screen.getByRole('textbox')).toHaveValue('')
+})
+
+it('keeps the next draft if the previous turn is still stopping', () => {
+  const send = vi.fn()
+  render(<ChatInput onSubmit={send} canSubmit={() => false} />)
+  const box = screen.getByRole('textbox')
+  fireEvent.change(box, { target: { value: 'next prompt' } })
+  fireEvent.submit(box.closest('form')!)
+  expect(send).not.toHaveBeenCalled()
+  expect(box).toHaveValue('next prompt')
+})

@@ -105,6 +105,9 @@ interface AppState {
   startStreaming: (sessionId: string, messageID: string) => void
   updateStreamingPart: (sessionId: string, partID: string, part: MessagePart) => void
   appendStreamingDelta: (sessionId: string, partID: string, delta: string) => void
+  chatErrors: Record<string, string | null>
+  setChatError: (id: string, error: string | null) => void
+  discardStream: (sessionId: string) => void
   finishStreaming: (sessionId: string) => void
   commitStreamingMessage: (sessionId: string, message: KiloMessage) => void
 
@@ -158,7 +161,8 @@ const messageLoadsInFlight = new Map<string, Promise<void>>()
 const loadedMessageSessions = new Set<string>()
 
 export const useAppStore = create<AppState>()(
-  persist(
+  // Streaming and history are transient. Bypass JSON persistence for token updates.
+  (transientSet, read, api) => persist<AppState, [], [], Partial<AppState>>(
     (set, get) => ({
       sessions: [],
       activeSessionId: null,
@@ -239,14 +243,21 @@ export const useAppStore = create<AppState>()(
         const load = (async () => {
           try {
             const messages = await db.getMessages(sessionId)
+            if (get().chatErrors[sessionId]?.startsWith('Could not load chat history')) get().setChatError(sessionId, null)
+            if (!messageLoadsInFlight.has(sessionId)) return
             const currentMessages = get().sessionMessages[sessionId]
-            if (currentMessages === initialMessages) {
-              set((state) => ({
-                sessionMessages: { ...state.sessionMessages, [sessionId]: messages },
-              }))
-            }
+            if (currentMessages !== initialMessages && !currentMessages) return
+            // Preserve appends made during the read, even if SQLite already saw them.
+            if (initialMessages?.some((message, index) => currentMessages?.[index] !== message)) return
+            const appended = currentMessages === initialMessages ? [] : currentMessages ?? []
+            const ids = new Set(appended.map((message) => message.info.id))
+            const merged = [...messages.filter((message) => !ids.has(message.info.id)), ...appended]
+            transientSet((state) => ({
+              sessionMessages: { ...state.sessionMessages, [sessionId]: merged },
+            }))
             loadedMessageSessions.add(sessionId)
           } catch (err) {
+            get().setChatError(sessionId, 'Could not load chat history. Reopen this chat to retry.')
             console.warn('[appStore] loadMessages failed:', err)
           } finally {
             messageLoadsInFlight.delete(sessionId)
@@ -295,6 +306,8 @@ export const useAppStore = create<AppState>()(
       },
 
       deleteSession: (id) => {
+        loadedMessageSessions.delete(id)
+        messageLoadsInFlight.delete(id)
         const state = get()
         const piId = state.sessions.find((session) => session.id === id)?.piId
         // A Code project must never keep pointing at a conversation that was
@@ -323,6 +336,9 @@ export const useAppStore = create<AppState>()(
             Object.entries(state.streamingMessage).filter(([k]) => k !== id)
           ),
         })
+        if (state.activeSessionId === id && nextCoworkSession && !state.sessionMessages[nextCoworkSession.id]) {
+          void get().loadMessages(nextCoworkSession.id)
+        }
         db.deleteSession(id).catch(console.warn)
         // Also delete the session file from disk (pi-server)
         if (piId) {
@@ -385,6 +401,8 @@ export const useAppStore = create<AppState>()(
       },
 
       clearSessions: () => {
+        loadedMessageSessions.clear()
+        messageLoadsInFlight.clear()
         const sessions = get().sessions.map(({ id, piId }) => ({ id, piId }))
         const workspace = useWorkspaceStore.getState()
         for (const project of workspace.projects) {
@@ -430,7 +448,7 @@ export const useAppStore = create<AppState>()(
       },
 
       startStreaming: (sessionId, messageID) => {
-        set((state) => ({
+        transientSet((state) => ({
           streamingMessage: {
             ...state.streamingMessage,
             [sessionId]: { messageID, parts: [], isStreaming: true },
@@ -439,7 +457,7 @@ export const useAppStore = create<AppState>()(
       },
 
       updateStreamingPart: (sessionId, partID, part) => {
-        set((state) => {
+        transientSet((state) => {
           const streaming = state.streamingMessage[sessionId]
           if (!streaming) return state
 
@@ -473,7 +491,7 @@ export const useAppStore = create<AppState>()(
       },
 
       appendStreamingDelta: (sessionId, partID, delta) => {
-        set((state) => {
+        transientSet((state) => {
           const streaming = state.streamingMessage[sessionId]
           if (!streaming) return state
 
@@ -506,6 +524,14 @@ export const useAppStore = create<AppState>()(
           }
         })
       },
+
+      chatErrors: {},
+      setChatError: (id, error) => transientSet((state) => ({ chatErrors: { ...state.chatErrors, [id]: error } })),
+      discardStream: (sessionId) => transientSet((state) => {
+        const streamingMessage = { ...state.streamingMessage }
+        delete streamingMessage[sessionId]
+        return { streamingMessage }
+      }),
 
       finishStreaming: (sessionId) => {
         const state = get()
@@ -727,5 +753,5 @@ export const useAppStore = create<AppState>()(
         return nextState
       },
     },
-  ),
+  )(transientSet, read, api),
 )

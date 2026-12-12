@@ -290,3 +290,43 @@ describe('app store session identity', () => {
     expect(useWorkspaceStore.getState().codeProjects.find((project) => project.id === codeProjectId)?.sessionId).toBeUndefined()
   })
 })
+
+describe('history races and transient updates', () => {
+  it('merges pending history with local submissions exactly once', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const id = 'pending-history'
+    const message = (key: string) => ({
+      info: { id: key, sessionID: id, role: 'user' as const, time: { created: 1 } }, parts: [],
+    })
+    getMessages.mockResolvedValueOnce([message('old'), message('sent')] as never[])
+    const pending = useAppStore.getState().loadMessages(id)
+    useAppStore.getState().addMessage(id, message('sent'))
+    await pending
+    expect(useAppStore.getState().sessionMessages[id].map((item) => item.info.id)).toEqual(['old', 'sent'])
+  })
+
+  it('does not repopulate a deleted conversation after a delayed read', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const id = 'deleted-during-read'
+    getMessages.mockResolvedValueOnce([])
+    const pending = useAppStore.getState().loadMessages(id)
+    useAppStore.getState().deleteSession(id)
+    await pending
+    expect(useAppStore.getState().sessionMessages[id]).toBeUndefined()
+  })
+
+  it('never serializes session metadata for streaming deltas', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const store = useAppStore.getState()
+    const spy = vi.spyOn(JSON, 'stringify')
+    try {
+      store.startStreaming('one', 'pending-one')
+      for (let i = 0; i < 200; i++) store.appendStreamingDelta('one', 'text', 'x')
+      expect(useAppStore.getState().streamingMessage.one.parts).toMatchObject([{ text: 'x'.repeat(200) }])
+      store.discardStream('one')
+      expect(spy.mock.calls.filter(([value]) => value?.state?.sessions)).toHaveLength(0)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

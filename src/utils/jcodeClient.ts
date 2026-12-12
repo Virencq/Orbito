@@ -54,6 +54,7 @@ export interface JCodePromptOptions {
   images?: Array<{ data: string; mimeType: string }>;
   webSearchConfig?: unknown;
   allowedSseMcpToolNames?: string[];
+  signal?: AbortSignal;
   executionMode?: 'automatic' | 'swarm';
   /** Transparent ordinary chat; explicit saved global instructions still apply. */
   directInput?: boolean;
@@ -207,6 +208,33 @@ export async function createSession(workspaceDir?: string): Promise<{ id: string
   return { id };
 }
 
+// At most one unclaimed ACP session. Only prepare explicitly opened projects.
+// Never share a process across folders or across conversations in the same folder.
+let prepared: { sid: string; path: string; ready: Promise<{ id: string } | null> } | undefined
+
+export function releasePreparedSession(sid: string) {
+  if (prepared?.sid !== sid) return
+  const { ready } = prepared
+  prepared = undefined
+  void ready.then((session) => session && deleteSession(session.id)).catch(() => {})
+}
+
+export function prepareProjectSession(sid: string, path: string) {
+  if (!path || (prepared?.sid === sid && prepared.path === path)) return
+  if (prepared) releasePreparedSession(prepared.sid)
+  prepared = { sid, path, ready: createSession(path).catch(() => null) }
+}
+
+export async function takeProjectSession(sid: string, path?: string) {
+  if (prepared?.sid === sid && prepared.path === path) {
+    const { ready } = prepared
+    prepared = undefined
+    const session = await ready
+    if (session) return session
+  }
+  return createSession(path)
+}
+
 export async function syncMcpConfig(servers: unknown[]) {
   return invoke<{ path: string; servers: number }>('jcode_sync_mcp_config', { servers })
 }
@@ -351,7 +379,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
     options.systemPrompt?.trim() || '',
     options.executionMode
       ? (options.executionMode === 'swarm'
-          ? 'PROJECT DELEGATION: For substantial tasks, delegate independent work to named JCode swarm workers. '
+          ? 'PROJECT DELEGATION: The user requested workers. For substantive work, first attempt to spawn a named JCode worker for an independent subtask unless the user explicitly forbids delegation. If delegation is unavailable, state why. '
           : 'PROJECT DELEGATION: Delegate independent subtasks when parallel execution benefits the task, or when the user explicitly requests parallel workers. ') +
         'Use the runtime swarm tool with one spawn call per worker. Required shape: {"action":"spawn","label":"Firmware audit","tasks":["Inspect PWM setup","Report timing risks"],"prompt":"Read only; do not modify files."}. tasks is an array of strings for ONE worker, never an array of worker objects. Use distinct labels. If the tool rejects tasks, retry once with just action, label and prompt (tasks is optional in the current native schema). Follow the actual exposed schema if the installed runtime differs. Carry user read-only and other constraints into each worker lane; preserve permissions. Await worker results and integrate verified findings. If a spawn fails, inspect the exact error and retry only a corrected payload once; report the exact failure and any fallback honestly. Keep trivial questions single-agent.'
       : '',
@@ -392,14 +420,21 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       if (rpc?.error) {
         finish({ text: '', error: String(rpc.error?.message || rpc.error) })
       } else if (rpc?.result?.stopReason) {
-        finish({ text: '' })
+        const reason = rpc.result.stopReason
+        finish(reason === 'cancelled' || reason === 'error'
+          ? { text: '', error: 'JCode stopped: ' + reason }
+          : { text: '' })
       } else if (rpc?.method === 'session/closed') {
         finish({ text: '', error: 'JCode ACP session closed before the prompt completed.' })
       }
     })
 
     // A completion event can arrive immediately after listener registration.
-    if (settled) unlisten()
+    if (settled) { unlisten(); return completion }
+    if (options.signal?.aborted) {
+      finish({ text: '', error: 'Cancelled' })
+      return completion
+    }
 
     recordPerformance('prompt.completion-listener.ready', { sessionListenerReady: true })
 
