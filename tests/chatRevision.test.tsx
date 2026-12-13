@@ -69,9 +69,28 @@ it('shows the denied file, keeps other inputs private and counts only the failed
   }
   const search: ToolPart = {...read, id:'search', tool:'Searching workspace', state:{status:'completed',output:'OK'}}
   render(<StackBlock isStreaming={false} parts={[read, search]} />)
-  expect(screen.getByText('1 of 2 failed')).toBeVisible()
+  expect(screen.getByText('2 calls')).toBeVisible()
+  expect(screen.getByText('1 error')).toBeVisible()
   fireEvent.click(screen.getByText('Activity'))
   fireEvent.click(screen.getByText('Reading file'))
   expect(screen.getByText(targetPath)).toBeVisible()
   expect(screen.queryByText(/private-value/)).toBeNull()
+})
+
+it('opens only the six failed calls and restores the full activity on request', () => {
+  const parts = Array.from({ length: 112 }, (_, i): ToolPart => ({
+    id: String(i), sessionID: 'project', messageID: 'reply', type: 'tool', callID: String(i),
+    tool: i < 6 ? 'Failed read' : 'Successful search',
+    state: i < 6 ? { status: 'error', error: 'Access denied' } : { status: 'completed', output: 'OK' },
+  }))
+  render(<StackBlock isStreaming={false} parts={parts} />)
+  expect(screen.getByText('112 calls')).toBeVisible()
+  expect(screen.queryByText(/of 112/)).toBeNull()
+  fireEvent.click(screen.getByText('6 errors'))
+  expect(screen.getAllByText('Failed read')).toHaveLength(6)
+  expect(screen.queryByText('Successful search')).toBeNull()
+  fireEvent.click(screen.getByText('Show all'))
+  expect(screen.getAllByText('Successful search')).toHaveLength(106)
+  fireEvent.click(screen.getByText('Activity'))
+  expect(screen.queryByText('Failed read')).toBeNull()
 })
