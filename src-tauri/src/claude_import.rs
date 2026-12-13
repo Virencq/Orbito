@@ -102,7 +102,8 @@ fn message(row: &Value) -> Option<Value> {
     } else {
         row
     };
-    let role = field(m, &["role", "sender"]).or_else(|| row["type"].as_str())?;
+    let role = field(m, &["role", "sender"])
+        .or_else(|| field(row, &["role", "sender", "type"]))?;
     if !matches!(role, "human" | "user" | "assistant")
         || row["isMeta"] == true
         || row["isSidechain"] == true
@@ -210,6 +211,19 @@ impl Scan {
                 .filter_map(message)
                 .collect();
         }
+        // Some Cowork audit logs begin with the assistant's first reply.
+        // Recover only an explicit original prompt from the session metadata,
+        // never a title, generated summary, or internal tool instruction.
+        let initial_prompt = if messages.first().is_some_and(|m| m["role"] == "assistant") {
+            v["chat_messages"].as_array()
+                .or_else(|| v["messages"].as_array())
+                .and_then(|rows| rows.iter().find_map(message))
+                .filter(|m| m["role"] == "user" || m["role"] == "human")
+                .and_then(|m| m["text"].as_str().map(str::to_owned))
+                .or_else(|| field(v, &["initialPrompt", "initialUserPrompt", "initialUserMessage", "userPrompt", "prompt"]).map(str::to_owned))
+        } else {
+            None
+        };
         let project = field(
             v,
             &[
@@ -235,7 +249,7 @@ impl Scan {
         }
         self.chats.push(
             json!({"id":id,"title":field(v,&["title","name"]).unwrap_or(id),"projectId":project,
-            "created_at":v["createdAt"],"messages":messages}),
+            "created_at":v["createdAt"],"messages":messages,"initial_prompt":initial_prompt}),
         );
     }
 
@@ -487,6 +501,19 @@ broken"#).unwrap();
         assert_eq!(data["connectors"][0]["disabled"], true);
         assert_eq!(data["skipped"], 1);
         assert!(!data.to_string().contains("SECRET"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovers_explicit_initial_prompt_from_assistant_first_audit() {
+        let root = env::temp_dir().join(format!("orbito-first-prompt-{}", std::process::id()));
+        let path = root.join("local_agent");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("audit.jsonl"), r#"{"type":"assistant","message":{"content":"reply"}}"#).unwrap();
+        let mut scan = Scan::default();
+        scan.session(&root.join("local_agent.json"), &json!({"title":"Not the prompt","initialPrompt":"Original user request"}));
+        assert_eq!(scan.chats[0]["initial_prompt"], "Original user request");
+        assert_eq!(scan.chats[0]["messages"][0]["text"], "reply");
         fs::remove_dir_all(root).unwrap();
     }
 

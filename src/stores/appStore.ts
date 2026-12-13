@@ -358,6 +358,14 @@ export const useAppStore = create<AppState>()(
             workspace.updateCodeProject(project.id, { sessionId: undefined })
           }
         }
+        for (const project of workspace.projects) {
+          if (project.sessionId !== id && !project.sessionIds?.includes(id)) continue
+          const sessionIds = (project.sessionIds ?? []).filter((sessionId) => sessionId !== id)
+          workspace.updateProject(project.id, {
+            sessionIds,
+            sessionId: project.sessionId === id ? sessionIds[sessionIds.length - 1] : project.sessionId,
+          })
+        }
         const remainingSessions = state.sessions.filter((session) => session.id !== id)
         const nextCoworkSession = remainingSessions.find((session) => !codeSessionIds.has(session.id))
         set({

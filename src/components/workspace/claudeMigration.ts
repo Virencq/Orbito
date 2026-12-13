@@ -111,6 +111,16 @@ export async function importChats(chats: any[]) {
       ]
     })
     if (!parsed.length) continue
+    // Keep original audit IDs and legacy indexes stable during repair. Insert a
+    // separately identified prompt only when the source actually supplies it.
+    const initialPrompt = typeof chat.initial_prompt === 'string' ? chat.initial_prompt.trim() : ''
+    if (initialPrompt && parsed[0].values[2] === 'assistant') {
+      const mid = id + ':initial-prompt'
+      const created = Math.min(start, parsed[0].created - 1)
+      const info = { id: mid, sessionID: id, role: 'user', time: { created } }
+      const parts = [{ id: mid + '-text', type: 'text', text: initialPrompt, time: { created } }]
+      parsed.push({ mid, legacy: mid, created, values: [mid, id, 'user', JSON.stringify(parts), JSON.stringify(info), created] })
+    }
     const last = parsed.reduce((n, m) => Math.max(n, m.created), start)
     const session = await db.execute(
       'INSERT OR IGNORE INTO sessions (id,title,created_at,updated_at) VALUES (?,?,?,?)',
@@ -120,7 +130,9 @@ export async function importChats(chats: any[]) {
     const existing = new Set(
       (await db.select<{ id: string }[]>('SELECT id FROM messages WHERE session_id = ?', [id])).map((m) => m.id),
     )
-    const missing = parsed.filter((m) => !existing.has(m.mid) && !existing.has(m.legacy))
+    const firstStored = existing.size ? (await db.select<{ role: string }[]>('SELECT role FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1', [id]))[0] : undefined
+    const missing = parsed.filter((m) => !existing.has(m.mid) && !existing.has(m.legacy)
+      && !(m.mid === id + ':initial-prompt' && firstStored?.role === 'user'))
     for (let i = 0; i < missing.length; i += 100) {
       const batch = missing.slice(i, i + 100)
       const result = await db.execute(

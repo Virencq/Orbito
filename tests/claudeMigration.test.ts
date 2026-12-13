@@ -151,3 +151,13 @@ it('maps export chat links to an existing project even with a different ID', asy
   ])
   expect(useWorkspaceStore.getState().projects.find((p) => p.id === 'ext')).toBeUndefined()
 })
+
+it('repairs a missing original prompt without duplicating or replacing imported replies', async () => {
+  const { importChats } = await import('../src/components/workspace/claudeMigration')
+  const chat = { id: 'repair-first-prompt', messages: [{ role: 'assistant', text: 'reply', uuid: 'reply', created_at: 1700000001 }] }
+  await importChats([chat])
+  await importChats([{ ...chat, initial_prompt: 'Original question' }])
+  await importChats([{ ...chat, initial_prompt: 'Original question' }])
+  const rows = sql.prepare('SELECT role, parts FROM messages WHERE session_id=? ORDER BY created_at, rowid').all('claude-repair-first-prompt') as { role: string; parts: string }[]
+  expect(rows.map((row) => [row.role, JSON.parse(row.parts)[0].text])).toEqual([['user', 'Original question'], ['assistant', 'reply']])
+})

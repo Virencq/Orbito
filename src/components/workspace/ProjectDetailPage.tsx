@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, FormEvent, KeyboardEvent } from 'react'
-import { ArrowLeft, ChevronDown, Clock3, Folder, LockKeyhole, MessageSquare, Pencil, Pin, Plus, Send, PlayCircle } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Clock3, Folder, LockKeyhole, MessageSquare, Pencil, Pin, Plus, Send, PlayCircle, MoreHorizontal, Trash2 } from 'lucide-react'
 import { SwarmActivityPanel } from './SwarmActivityPanel'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { useAppStore } from '../../stores'
@@ -20,6 +20,23 @@ interface ProjectDetailPageProps {
 
 export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession, onOpenScheduled }: ProjectDetailPageProps) {
   const [prompt, setPrompt] = useState('')
+  const [chatMenu, setChatMenu] = useState<string | null>(null)
+  const [renamingChat, setRenamingChat] = useState<string | null>(null)
+  const [chatTitle, setChatTitle] = useState('')
+  const [recentLimit, setRecentLimit] = useState(20)
+  const chatMenuRef = useRef<HTMLDivElement>(null)
+  const deleteSession = useAppStore((s) => s.deleteSession)
+  const updateSessionTitle = useAppStore((s) => s.updateSessionTitle)
+  const streaming = useAppStore((s) => s.streamingMessage)
+  useEffect(() => { setChatMenu(null); setRenamingChat(null); setRecentLimit(20) }, [project.id])
+  useEffect(() => {
+    if (!chatMenu) return
+    const dismiss = (event: PointerEvent) => { if (!chatMenuRef.current?.contains(event.target as Node)) setChatMenu(null) }
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setChatMenu(null) }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape) }
+  }, [chatMenu])
   const [projectRunResponse, setProjectRunResponse] = useState('')
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const [skillPickerStyle, setSkillPickerStyle] = useState<CSSProperties>({})
@@ -107,7 +124,7 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
       if (!userText) return false
       if (projectPath && userText.includes(projectPath)) return true
       return pathTokens.some((token) => userText.includes(token)) && pathTokens.length > 0
-    }).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8)
+    }).sort((a, b) => b.updatedAt - a.updatedAt)
   }, [sessions, messages, activeProject.id, activeProject.sessionId, activeProject.sessionIds, activeProject.name, activeProject.path])
   const projectTasks = tasks.filter((task) => task.projectId === activeProject.id || (activeProject.path && task.workspaceDir && task.workspaceDir.replace(/\\/g, '/').toLowerCase() === activeProject.path.replace(/\\/g, '/').toLowerCase()))
 
@@ -208,18 +225,30 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
                 <h2 className="text-[13px] font-medium text-[#aaa79f]">Recents</h2>
               </div>
               <div className="mt-2 divide-y divide-[#2c2c29]">
-                {projectSessions.length ? projectSessions.map((session) => {
+                {projectSessions.length ? projectSessions.slice(0, recentLimit).map((session) => {
                   const lastUser = (messages[session.id] || []).filter((message) => message.info.role === 'user').slice(-1)[0]
                   const summary = lastUser?.parts.filter((part) => part.type === 'text').map((part) => 'text' in part ? part.text : '').join(' ').trim()
-                  return <button key={session.id} onClick={() => onOpenSession(session.id)} className="flex w-full items-center gap-3 py-3 text-left hover:bg-[#1d1d1b]">
+                  return <div key={session.id} className="group relative flex items-center gap-1 hover:bg-surface-hover" ref={chatMenu === session.id ? chatMenuRef : undefined}>
+                    {renamingChat === session.id ? <form className="flex min-w-0 flex-1 items-center gap-2 py-2" onSubmit={(event) => { event.preventDefault(); if (chatTitle.trim()) updateSessionTitle(session.id, chatTitle.trim()); setRenamingChat(null) }}>
+                      <input autoFocus aria-label="Rename chat" value={chatTitle} onChange={(event) => setChatTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') setRenamingChat(null) }} className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2 py-1 text-text"/>
+                      <button type="submit" className="rounded px-2 py-1 text-xs text-text">Save</button>
+                      <button type="button" onClick={() => setRenamingChat(null)} className="rounded px-2 py-1 text-xs text-text-secondary">Cancel</button>
+                    </form> : <button onClick={() => onOpenSession(session.id)} className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left">
                     <MessageSquare size={15} className="shrink-0 text-[#89877f]"/>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[13px] font-medium text-[#e1dfd9]">{session.title || 'New chat'}</span>
                       {summary && <span className="mt-1 block truncate text-[11px] text-[#89877f]">{summary}</span>}
                     </span>
                     <span className="shrink-0 text-[11px] text-[#89877f]">{new Date(session.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
-                  </button>
+                  </button>}
+                    <button type="button" aria-label={'Chat options: ' + (session.title || 'New chat')} aria-expanded={chatMenu === session.id} onClick={() => setChatMenu(chatMenu === session.id ? null : session.id)} className="shrink-0 rounded-md p-2 text-text-secondary hover:bg-surface-secondary hover:text-text"><MoreHorizontal size={16}/></button>
+                    {chatMenu === session.id && <div className="absolute right-0 top-full z-30 min-w-[160px] rounded-lg border border-border bg-surface p-1 text-text shadow-xl">
+                      <button type="button" onClick={() => { setChatTitle(session.title || ''); setRenamingChat(session.id); setChatMenu(null) }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs hover:bg-surface-hover"><Pencil size={14}/>Rename</button>
+                      <button type="button" disabled={!!streaming[session.id]?.isStreaming} onClick={() => { if (useAppStore.getState().streamingMessage[session.id]?.isStreaming) return; setChatMenu(null); if (window.confirm('Permanently delete this chat and its messages? Project files will not be deleted.')) deleteSession(session.id) }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-red-500 hover:bg-surface-hover disabled:opacity-40"><Trash2 size={14}/>Delete chat</button>
+                    </div>}
+                  </div>
                 }) : <div className="py-5 text-[12px] text-[#89877f]">Your recent chats in this project will appear here.</div>}
+                {projectSessions.length > recentLimit && <button type="button" onClick={() => setRecentLimit((limit) => limit + 20)} className="w-full py-3 text-left text-xs text-text-secondary hover:text-text">Show older chats</button>}
               </div>
             </div>
           </div>

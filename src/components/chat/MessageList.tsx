@@ -147,6 +147,11 @@ export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
         aria-live={streamingMessage?.isStreaming ? 'off' : 'polite'}
       >
         <div ref={contentRef} className="px-2 sm:px-3">
+          {history[0]?.info.role === 'assistant' && sessionId.startsWith('claude-') && (
+            <div role="note" className="mx-3 my-2 rounded-md border border-border px-3 py-2 text-xs text-text-secondary">
+              The original prompt is missing from this imported conversation. Re-import Claude history to recover it if the source still contains it.
+            </div>
+          )}
           {stableRows}
           {live && !merge && tail && <MessageItem key={tail.info.id} message={tail} onEdit={onEdit} onDelete={onDelete} />}
           {last && <MessageItem key={last.info.id} message={last} isStreaming={!!live} onEdit={onEdit} onDelete={onDelete} />}
