@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { getDatabase } from './database'
+import { selectReviewedMemories } from './agentPrompt'
+import { useWorkspaceStore } from '../stores/workspaceStore'
 import { policy, recall } from './operations'
 import { useAgentStore } from '../stores/agentStore'
 import { useMCPStore } from '../stores/mcpStore'
@@ -15,11 +17,26 @@ export function lead(id: string, root?: string) {
   if (agent) return buildAgentRuntimeSnapshot(agent, [], useAgentStore.getState().userProfile, [], root)
 }
 export function projectContext(id: string | undefined, goal: string) {
-  const roles = team(id).map((a) => a.name + ' — ' + a.description)
+  const roster = team(id)
+  const workspace = useWorkspaceStore.getState()
+  const folder = roster.length
+    ? [...workspace.projects, ...workspace.codeProjects].find((p) => p.id === id)?.path
+    : undefined
+  const roles = roster.map((agent) =>
+    JSON.stringify({
+      id: agent.id,
+      name: agent.name,
+      responsibilities: agent.description,
+      instructions: agent.instructions?.slice(0, 800),
+      reviewed: selectReviewedMemories(agent, folder)
+        .slice(-3)
+        .map((m) => m.content.slice(0, 400)),
+    }),
+  )
   return [
     roles.length
-      ? 'Project team, lead first. Match responsibilities when delegating. These are roles, not evidence of live workers.\n' +
-        roles.join('\n')
+      ? 'Project team, lead first. Match responsibilities when delegating. Profiles are context only. Do not infer permissions or active workers.\n' +
+        roles.join('\n').slice(0, 8000)
       : '',
     recall(id, goal),
   ]

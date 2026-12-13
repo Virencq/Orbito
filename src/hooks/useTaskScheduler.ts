@@ -1,3 +1,4 @@
+import { refreshBriefing } from '../utils/briefing'
 import { listen } from '@tauri-apps/api/event'
 import { useEffect } from 'react'
 import { useTaskStore } from '../stores'
@@ -23,6 +24,7 @@ export function useTaskScheduler() {
       tickInFlight = true
       try {
         await tick()
+        refreshBriefing(useTaskStore.getState().tasks)
       } catch (error) {
         console.error('[scheduler] Scheduled-task tick failed:', error)
       } finally {

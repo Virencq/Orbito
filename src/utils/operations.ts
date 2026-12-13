@@ -30,6 +30,8 @@ export const defaults: Policy = {
 }
 export type Note = { id: string; project: string; source: string; text: string; at: number }
 interface Operations {
+  briefingAt?: string
+  briefing?: { day: string; summary: string; priorities: string[] }
   policies: Record<string, Policy>
   notes: Note[]
   parallel: number

@@ -63,3 +63,14 @@ it('escapes untrusted task names in the mobile snapshot', () => {
   expect(html).not.toContain('<script>')
   expect(html).toContain('&lt;script&gt;')
 })
+
+import { digest } from '../src/utils/briefing'
+it('creates a local briefing at most once per day after the configured time', () => {
+  const now = new Date(2026, 11, 13, 9, 1)
+  const jobs = [{ ...task('/a'), name: 'QA', lastStatus: 'failed' as const }]
+  expect(digest(jobs, now, '09:30')).toBeUndefined()
+  const result = digest(jobs, now, '09:00')
+  expect(result?.priorities).toEqual(['QA'])
+  expect(digest(jobs, now, '09:00', result?.day)).toBeUndefined()
+  expect(digest(jobs, new Date(2026, 11, 14, 9, 0), '09:00', result?.day)).toBeDefined()
+})

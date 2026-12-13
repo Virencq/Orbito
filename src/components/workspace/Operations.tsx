@@ -241,6 +241,13 @@ export default function Operations({
         )}
         {tab === 'Inbox' && (
           <>
+            {!id && ops.briefingAt && ops.briefing && (
+              <article>
+                <strong>Daily briefing · {ops.briefing.day}</strong>
+                <p>{ops.briefing.summary}</p>
+                {ops.briefing.priorities.join(' · ')}
+              </article>
+            )}
             <h3>Needs attention</h3>
             {!attention.length && <p>No outstanding requests.</p>}
             {[...attention, ...selected.filter((t) => !attention.includes(t))].map((t) => (
@@ -596,6 +603,19 @@ export default function Operations({
             >
               {ops.alerts ? 'Disable' : 'Enable'} notifications
             </button>
+            <h3>Daily briefing</h3>
+            <label>
+              Local time
+              <input
+                type="time"
+                value={ops.briefingAt ?? ''}
+                onChange={(e) => useOperations.setState({ briefingAt: e.target.value, briefing: undefined })}
+              />
+            </label>
+            <button onClick={() => useOperations.setState({ briefingAt: undefined, briefing: undefined })}>
+              Disable briefing
+            </button>
+            <p>Summarize local work once a day in the all-projects Inbox.</p>
             <h3>Local performance</h3>
             {timings().map((t) => (
               <p key={t}>{t}</p>

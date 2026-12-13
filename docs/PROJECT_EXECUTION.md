@@ -12,7 +12,7 @@ Use Memory to save a decision by key. Select All projects for global notes. Repl
 
 From a project chat, enter `/workflow every 1d | Check open issues and prepare a report`. Review the draft and choose Schedule. Use `0 9 * * 1` for Monday at 09:00 local time. A scheduled workflow executes the supplied instructions in a single JCode turn. Run until done creates a separate multi-cycle job. Reuse a completed prompt from Inbox and edit it before saving a versioned global skill. Reopen an older version to create a revision.
 
-The scheduler runs while Orbito is open or hidden in the tray. Windows sign-in launch and notifications are optional. Quit and machine shutdown stop execution. A Rust clock wakes the desktop scheduler every 30 seconds. Web-only development uses a timer. Pause new runs stops dispatch without cancelling work already running.
+The scheduler runs while Orbito is open or hidden in the tray. Windows sign-in launch and notifications are optional. Set a daily briefing time in System for a once-daily summary of local jobs in the all-projects Inbox. Quit and machine shutdown stop execution. A Rust clock wakes the desktop scheduler every 30 seconds. Web-only development uses a timer. Pause new runs stops dispatch without cancelling work already running.
 
 The default is two simultaneous independent jobs. Identical or nested workspace paths, missing roots, shared projects and directly linked tasks serialize. Checks use normalized paths, not filesystem identity. Avoid aliases and junctions to shared folders. Chat and unrelated external processes do not participate in the scheduler lock.
 
