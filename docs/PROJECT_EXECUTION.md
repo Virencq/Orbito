@@ -10,6 +10,8 @@ Use Memory to save a decision by key. Select All projects for global notes. Repl
 
 ## Schedule work
 
+For a substantive project request, Automatic mode asks JCode to delegate independent work early and execute authorized steps in the current turn. Worker creation remains controlled by the native JCode runtime, and the activity panel confirms actual workers only. To explicitly start a persistent multi-cycle job from project chat, enter `/run Verify the loan calculations and prepare an evidence report`. This registers the objective with the existing Operations runner using the current chat agent's captured permissions. It does not auto-convert ordinary messages into background jobs. Both scheduled and persistent runs load the saved project instructions by project ID as well as instruction files. Avoid simultaneous edits in the same workspace while a run is active.
+
 From a project chat, enter `/workflow every 1d | Check open issues and prepare a report`. Review the draft and choose Schedule. Use `0 9 * * 1` for Monday at 09:00 local time. A scheduled workflow executes the supplied instructions in a single JCode turn. Run until done creates a separate multi-cycle job. Reuse a completed prompt from Inbox and edit it before saving a versioned global skill. Reopen an older version to create a revision.
 
 The scheduler runs while Orbito is open or hidden in the tray. Windows sign-in launch and notifications are optional. Set a daily briefing time in System for a once-daily summary of local jobs in the all-projects Inbox. Quit and machine shutdown stop execution. A Rust clock wakes the desktop scheduler every 30 seconds. Web-only development uses a timer. Pause new runs stops dispatch without cancelling work already running.
@@ -18,7 +20,7 @@ The default is two simultaneous independent jobs. Identical or nested workspace 
 
 ## Completion and recovery
 
-A project response must end with exactly one state line, using COMPLETE, CONTINUE or BLOCKED after ORBITO_PROJECT_STATE and a colon. A malformed report waits for review. Configure an expected UTF-8 file and required text before starting a project run. Orbito reads the result independently of the assistant. A matching string establishes only that narrow condition. For subjective work, builds and live services use manual review and inspect the underlying evidence. With no check configured or an unsuccessful check, review the output before accepting or sending a correction.
+A persistent project run response must end with exactly one state line, using COMPLETE, CONTINUE or BLOCKED after ORBITO_PROJECT_STATE and a colon. A malformed report waits for review. Configure an expected UTF-8 file and required text before starting a project run. Orbito reads the result independently of the assistant. A matching string establishes only that narrow condition. For subjective work, builds and live services use manual review and inspect the underlying evidence. With no check configured or an unsuccessful check, review the output before accepting or sending a correction.
 
 The cycle limit applies to a project run. Time and observed tool counts apply per cycle. The optional token limit uses reported ACP context usage. It cannot enforce a billing cap. Cancellation is best effort after events arrive. Failed project cycles that have already called tools stop for review. Interrupted runs stay paused on restart. A pending permission expires and requires review. Inspect existing changes before resuming. The application does not grant pending permissions automatically.
 
