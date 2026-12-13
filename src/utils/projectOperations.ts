@@ -16,6 +16,12 @@ export function lead(id: string, root?: string) {
   const agent = team(id)[0]
   if (agent) return buildAgentRuntimeSnapshot(agent, [], useAgentStore.getState().userProfile, [], root)
 }
+export function projectInstructions(id?: string): string {
+  if (!id) return ''
+  const workspace = useWorkspaceStore.getState()
+  const project = [...workspace.projects, ...workspace.codeProjects].find((item) => item.id === id)
+  return project?.instructions?.trim() || ''
+}
 export function projectContext(id: string | undefined, goal: string) {
   const roster = team(id)
   const workspace = useWorkspaceStore.getState()
