@@ -1,3 +1,5 @@
+mod checkpoint;
+mod operations;
 mod claude_import;
 mod agent_profiles;
 mod commands;
@@ -217,6 +219,7 @@ pub fn run() {
         .manage(AppLifecycleState { exiting: AtomicBool::new(false) })
         .manage(MCPManager::new())
         .invoke_handler(tauri::generate_handler![
+            operations::project_text, operations::restore_project_text, operations::startup_preference,
             jcode_acp::jcode_start_session,
             jcode_acp::jcode_prompt,
             jcode_acp::jcode_permission_response,
@@ -282,6 +285,8 @@ pub fn run() {
         .setup(|app| {
             restore_window_state(&app.handle());
             setup_tray(app).map_err(|e| std::io::Error::other(e.to_string()))?;
+            operations::start_clock(app.handle().clone());
+            if std::env::args_os().any(|arg| arg == "--tray") { hide_main_window(app.handle()); }
             dictation::initialize(app).map_err(std::io::Error::other)?;
             voice::initialize(app).map_err(std::io::Error::other)?;
             Ok(())

@@ -1,0 +1,79 @@
+import { it, expect, vi, beforeEach } from 'vitest'
+import { useTaskStore } from '../src/stores/taskStore'
+import { useOperations } from '../src/utils/operations'
+import { invoke } from '@tauri-apps/api/core'
+import * as jc from '../src/utils/jcodeClient'
+import type { ScheduledTask } from '../src/types/task'
+vi.mock('../src/utils/jcodeClient', () => ({
+  createSession: vi.fn(async () => ({ id: crypto.randomUUID() })),
+  deleteSession: vi.fn(async () => {}),
+  subscribeStream: vi.fn(async () => () => {}),
+  prompt: vi.fn(),
+  abortSession: vi.fn(async () => {}),
+}))
+vi.mock('../src/utils/projectInstructionFiles', () => ({ readProjectInstructionFiles: async () => [] }))
+const store = useTaskStore.getState
+const run = (id: string, path: string): ScheduledTask => ({
+  id,
+  workspaceDir: path,
+  name: id,
+  prompt: 'write a report',
+  projectId: id,
+  skills: [],
+  deliver: 'silent',
+  schedule: { kind: 'once', display: 'now' },
+  runUntilComplete: true,
+  enabled: true,
+  nextRunAt: 0,
+  lastStatus: 'pending',
+  createdAt: 0,
+  lastRunAt: null,
+})
+beforeEach(() => {
+  const records = new Map()
+  vi.stubGlobal('localStorage', {
+    setItem: (k: string, v: string) => records.set(k, v),
+    getItem: (k: string) => records.get(k),
+  })
+  useTaskStore.setState({ tasks: [], outputs: {} })
+  useOperations.setState({ paused: false, parallel: 2, policies: {} })
+  vi.clearAllMocks()
+})
+it('stops at manual verification, accepts once and never repeats the job', async () => {
+  useTaskStore.setState({ tasks: [run('a', '/one')] })
+  vi.mocked(jc.prompt).mockResolvedValue({ text: 'report\nORBITO_PROJECT_STATE: COMPLETE' })
+  await store().triggerRun('a')
+  expect(store().tasks[0]).toMatchObject({
+    reviewRequired: true,
+    enabled: false,
+    lastStatus: 'waiting_for_approval',
+  })
+  store().accept('a')
+  await store().tick()
+  expect(store().tasks[0].lastStatus).toBe('completed')
+  expect(jc.prompt).toHaveBeenCalledTimes(1)
+})
+it('runs disjoint folders concurrently, retains both outputs and gates nested folders', async () => {
+  useTaskStore.setState({ tasks: [run('a', '/one'), run('b', '/one/src'), run('c', '/two')] })
+  let finish!: (v: { text: string }) => void
+  const response = new Promise<{ text: string }>((resolve) => {
+    finish = resolve
+  })
+  vi.mocked(jc.prompt).mockReturnValue(response)
+  await store().tick()
+  await store().refresh()
+  expect(store().tasks.map((t) => t.lastStatus)).toEqual(['running', 'pending', 'running'])
+  finish({ text: 'evidence\nORBITO_PROJECT_STATE: BLOCKED' })
+  await vi.waitFor(() => expect(Object.keys(store().outputs).sort()).toEqual(['a', 'c']), { timeout: 10000 })
+  expect(store().tasks[0].lastStatus).toBe('waiting_for_approval')
+})
+it('uses an independent result for the subscribed project', async () => {
+  useTaskStore.setState({
+    tasks: [{ ...run('a', '/one'), verification: { check: 'answer.md', contains: 'passed' } }],
+  })
+  vi.mocked(jc.prompt).mockResolvedValue({ text: 'report\nORBITO_PROJECT_STATE: COMPLETE' })
+  vi.mocked(invoke).mockResolvedValueOnce('passed')
+  await store().triggerRun('a')
+  expect(store().tasks[0].lastStatus).toBe('completed')
+  expect(invoke).toHaveBeenCalledWith('project_text', { root: '/one', file: 'answer.md' })
+})

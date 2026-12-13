@@ -10,6 +10,11 @@ import { SwarmActivityPanel, isNativeSubagent, isSwarmSpawnAttempt } from './com
 import { useTaskStore } from './stores/taskStore'
 
 // Keep the primary chat eager, but load secondary workspaces on demand.
+const Operations = lazy(()=>import('./components/workspace/Operations'))
+function OperationsButton(){
+  const count=useTaskStore(s=>s.tasks.filter(t=>t.lastStatus==='failed'||t.lastStatus==='waiting_for_approval').length)
+  return <button className="rounded-lg px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover" title="Operations · Ctrl+K to search" onClick={()=>window.dispatchEvent(new Event('orbito:operations'))}>Operations{count?' · '+count:''}</button>
+}
 const SettingsModal = lazy(() => import('./components/settings').then((m) => ({ default: m.SettingsModal })))
 const TasksPage = lazy(() => import('./components/tasks').then((m) => ({ default: m.TasksPage })))
 const ExtensionsPage = lazy(() => import('./components/extensions/ExtensionsPage').then((m) => ({ default: m.ExtensionsPage })))
@@ -31,7 +36,7 @@ import { initDatabase } from './utils/database'
 import { getAllSessions, createSession as dbCreateSession, saveMessage as dbSaveMessage } from './utils/database'
 import { probeJCode } from './utils/jcodeClient'
 import { getActiveTokens } from './themes'
-import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from './utils/performanceDiagnostics'
+import { flush, recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from './utils/performanceDiagnostics'
 
 import type { Page } from './types/navigation'
 export type { Page } from './types/navigation'
@@ -52,6 +57,7 @@ function OrbitoTitleBar({ onToggleSidebar, onToggleRightPanel, onBack, onForward
         <button onClick={onToggleRightPanel} className="title-icon" title="Toggle project panel" aria-label="Toggle project panel"><Columns2 size={16}/></button>
         <button onClick={onBack} className="title-icon" title="Back" aria-label="Back"><ArrowLeft size={17}/></button>
         <button onClick={onForward} className="title-icon" title="Forward" aria-label="Forward"><ArrowRight size={17}/></button>
+        <OperationsButton/>
       </div>
     </header>
   )
@@ -360,12 +366,26 @@ function App() {
   useEffect(() => { localStorage.setItem('cowork-code-mode', String(codeMode)) }, [codeMode])
 
   useTaskScheduler()
+  const [draft,setDraft]=useState<{projectId?:string;when:string;text:string}>()
+  const [operations,setOperations]=useState<'search'|'inbox'|null>(null)
+  useEffect(()=>{
+    const open=()=>setOperations('inbox')
+    const workflow=(e:Event)=>{setDraft((e as CustomEvent).detail);open()}
+    window.addEventListener('orbito:workflow',workflow)
+    const search=(e:KeyboardEvent)=>{
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setOperations('search')}
+    }
+    window.addEventListener('orbito:operations',open)
+    window.addEventListener('keydown',search)
+    return ()=>{window.removeEventListener('orbito:workflow',workflow);window.removeEventListener('orbito:operations',open);window.removeEventListener('keydown',search)}
+  },[])
 
   useEffect(() => {
     const exportPerformanceLog = (event: KeyboardEvent) => {
       if (!(event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'd')) return
       event.preventDefault()
       try {
+        flush()
         const entries = localStorage.getItem('cowork-performance-diagnostics') || '[]'
         const blob = new Blob([JSON.stringify({
           exportedAt: new Date().toISOString(),
@@ -536,6 +556,7 @@ function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-bg text-text">
+      {operations&&<Suspense fallback={null}><Operations draft={draft} close={()=>{setDraft(undefined);setOperations(null)}} search={operations==='search'} initial={codeMode?activeCodeProjectId??undefined:page==='project-detail' ? selectedProject?.id : useWorkspaceStore.getState().projects.find(p=>activeSessionId&&(p.sessionId===activeSessionId||p.sessionIds?.includes(activeSessionId)))?.id}/></Suspense>}
       <OrbitoTitleBar
         onToggleSidebar={() => setSidebarOpen((open) => !open)}
         onToggleRightPanel={() => {

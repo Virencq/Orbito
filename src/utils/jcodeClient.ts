@@ -69,6 +69,7 @@ export interface StreamHandlers {
   onToolApproval?: (request: any) => void;
   onMcpToolRequest?: (request: any) => void;
   onStatus?: (status: ContextStatus) => void;
+  onUsage?: (tokens:number)=>void;
   onDone?: () => void;
   onNotice?: (notice: { title: string; description?: string; severity?: string }) => void;
   onSubagent?: (update: { sessionId: string; title?: string | null; description?: string | null; state?: { state?: string; stopReason?: string } }) => void;
@@ -117,7 +118,9 @@ function extractUpdate(event: any, handlers: StreamHandlers) {
     const update = p.update ?? p;
     const kind = update?.sessionUpdate || update?.type || '';
 
-    if (kind === 'notice' && typeof update.title === 'string') {
+    if (kind === 'usage_update' && typeof update.used === 'number' && Number.isFinite(update.used)) {
+      handlers.onUsage?.(update.used)
+    } else if (kind === 'notice' && typeof update.title === 'string') {
       handlers.onNotice?.(update);
     } else if (kind === 'subagent_update' && typeof update.sessionId === 'string') {
       handlers.onSubagent?.(update);
@@ -419,10 +422,12 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   const finish = (result: { text: string; error?: string }) => {
     if (settled) return
     settled = true
+    options.signal?.removeEventListener('abort', abort)
     unlisten?.()
     resolveCompletion(result)
   }
 
+  const abort = () => finish({ text: '', error: 'Cancelled' })
   try {
     unlisten = await listen<any>('jcode://event', (event) => {
       const payload = event.payload
@@ -443,6 +448,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
 
     // A completion event can arrive immediately after listener registration.
     if (settled) { unlisten(); return completion }
+    options.signal?.addEventListener('abort',abort,{once:true})
     if (options.signal?.aborted) {
       finish({ text: '', error: 'Cancelled' })
       return completion
@@ -466,6 +472,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       dispatchInvokeMs: elapsedPerformanceMs(dispatchStartedAt),
     })
   } catch (error) {
+    options.signal?.removeEventListener('abort',abort)
     unlisten?.()
     return { text: '', error: error instanceof Error ? error.message : String(error) }
   }

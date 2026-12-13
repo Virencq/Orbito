@@ -51,6 +51,16 @@ describe('app store session identity', () => {
     })
   })
 
+  it('keeps a background Code report out of the active Cowork chat',async()=>{
+    const {useAppStore}=await import('../src/stores/appStore')
+    useWorkspaceStore.setState({codeProjects:[{id:'code',name:'Code',path:'/code',createdAt:1,updatedAt:1}]})
+    const sid=useAppStore.getState().createSession()
+    const report=await useAppStore.getState().createReportSession('Daily QA','code')
+    expect(useAppStore.getState().activeSessionId).toBe(sid)
+    expect(useAppStore.getState().codeSessionIds).toContain(report)
+    expect(useAppStore.getState().codeActiveSessionId).toBeNull()
+  })
+
   it('restores the durable UI session identity from SQLite without reusing a stale ACP id', async () => {
     getAllSessions.mockResolvedValueOnce([{
       id: 'ui-session',

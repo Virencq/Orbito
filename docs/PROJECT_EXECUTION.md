@@ -1,43 +1,42 @@
-# Persistent Project Execution
+# Orbito project execution
 
-Orbito supports project-level runs for both Cowork projects and Code projects.
+Open **Operations** in the title bar. Select a Cowork or Code project. **Ctrl+K** opens search across workspaces. Use the all-projects Inbox for blocked work, approvals and delivery results. Search includes saved conversations, project metadata, artifacts, approved agent notes, project notes, skills, tasks and execution records. It does not crawl the disk.
 
-## Starting a run
+## Set up a team
 
-Use **Run until done** from the project workspace. The run stores the project ID, goal, optional acceptance criteria, workspace folder, and JCode swarm preference. It is independent of the currently selected chat session.
+Select existing agent profiles under Project, starting with the lead. The first profile supplies a snapshot of its prompt and runtime settings to new project runs. JCode receives team names and responsibilities as delegation context. Assignment does not prove that a worker was launched. Look at Swarm activity for actual ACP events. Compare session IDs to confirm reuse. Each background cycle closes its ACP session.
 
-## Execution lifecycle
+Use Memory to save a decision by key. Select All projects for global notes. Replacing a key requires confirmation. Forgetting a note removes it from future retrieval. Existing chats and run records retain their own contents. Verified runs can record a short project progress note. The coordinator receives relevant notes, recent progress and linked task context.
 
-1. Orbito persists the project run before starting the first JCode ACP session.
-2. JCode inspects the current workspace, performs work, and runs relevant checks.
-3. At the end of each cycle, JCode emits one control line:
-   - `ORBITO_PROJECT_STATE: COMPLETE` only when the acceptance criteria are satisfied and verified.
-   - `ORBITO_PROJECT_STATE: CONTINUE` when work or verification remains.
-   - `ORBITO_PROJECT_STATE: BLOCKED` when user input, approval, credentials, or an external dependency is required.
-4. A continuing run is persisted and queued for another cycle. Recent outputs are supplied as context, while the workspace itself remains the source of truth.
-5. A blocked run is surfaced in the project UI. The user can answer and resume it.
-6. Tool permission requests are surfaced with explicit Approve/Deny controls; Orbito never auto-approves them.
-7. A completed run is stopped and its final result is delivered to chat.
+## Schedule work
 
-## Recovery and controls
+From a project chat, enter `/workflow every 1d | Check open issues and prepare a report`. Review the draft and choose Schedule. Use `0 9 * * 1` for Monday at 09:00 local time. A scheduled workflow executes the supplied instructions in a single JCode turn. Run until done creates a separate multi-cycle job. Reuse a completed prompt from Inbox and edit it before saving a versioned global skill. Reopen an older version to create a revision.
 
-- The task scheduler checks for due project runs every 30 seconds while Orbito is running.
-- If Orbito closes during a run, startup recovery returns the run to the queue.
-- Transient execution failures are retried with bounded exponential backoff.
-- Runs can be paused and resumed from the project workspace.
-- A high continuation ceiling prevents accidental unbounded loops; a run can be resumed after it is reached.
-- Project runs use the project's JCode swarm setting: Automatic by default, or Request workers.
+The scheduler runs while Orbito is open or hidden in the tray. Windows sign-in launch and notifications are optional. Quit and machine shutdown stop execution. A Rust clock wakes the desktop scheduler every 30 seconds. Web-only development uses a timer. Pause new runs stops dispatch without cancelling work already running.
 
-## Runtime boundary
+The default is two simultaneous independent jobs. Identical or nested workspace paths, missing roots, shared projects and directly linked tasks serialize. Checks use normalized paths, not filesystem identity. Avoid aliases and junctions to shared folders. Chat and unrelated external processes do not participate in the scheduler lock.
 
-JCode owns coding execution and its internal swarm workers. Orbito owns the durable project-run record, retry/recovery lifecycle, user interaction, and project-level progress.
+## Completion and recovery
 
-**Availability note:** This scheduler runs inside the Orbito application. It resumes persisted work when Orbito is opened again, but it does not execute while the application and machine are shut down.
+A project response must end with exactly one state line, using COMPLETE, CONTINUE or BLOCKED after ORBITO_PROJECT_STATE and a colon. A malformed report waits for review. Configure an expected UTF-8 file and required text before starting a project run. Orbito reads the result independently of the assistant. A matching string establishes only that narrow condition. For subjective work, builds and live services use manual review and inspect the underlying evidence. With no check configured or an unsuccessful check, review the output before accepting or sending a correction.
 
-## Verify worker reuse
+The cycle limit applies to a project run. Time and observed tool counts apply per cycle. The optional token limit uses reported ACP context usage. It cannot enforce a billing cap. Cancellation is best effort after events arrive. Failed project cycles that have already called tools stop for review. Interrupted runs stay paused on restart. A pending permission expires and requires review. Inspect existing changes before resuming. The application does not grant pending permissions automatically.
 
-Select **Request workers** and ask for two independent deliverables, such as a page metadata table and a draft homepage introduction. Specify read-only access. Hover over a worker in **Swarm activity** to see its JCode session ID. A spawn request alone does not confirm a worker.
+Project settings can require enabled stdio connector checks before execution. The checks do not reconfigure JCode, isolate its process, or grant access. JCode controls actual tool availability and permissions. Remote HTTP/SSE connector execution remains unsupported.
 
-In the same chat, ask the coordinator to give the idle metadata worker a follow-up task. Compare the ID on the next live update. A matching name alone does not establish reuse. JCode controls worker availability and can stop workers. Orbito requests reuse only when the runtime supports it. The terminal preset `/effort swarm` is not an ACP provider effort setting.
+## Checkpoints and transfer
 
-Background workers are shown during their own execution cycle. Each **Run until done** cycle opens a fresh ACP session and closes it at the end. Project progress can survive a restart without retaining worker sessions.
+Select existing UTF-8 files under 1 MB in Project. Use one relative path per line. Checkpoints are saved before project work and before restoration. Checkpoint capture errors block the prompt. History offers the latest 40 snapshots for the selected project folder. Stop editing and review the file before confirming restoration. Deleted files, binary files, external services, website edits and entire repositories need their own backups.
+
+History shows the latest 100 cycles. Full output and snapshots are stored locally in SQLite and can contain sensitive information. Avoid secrets. The local database is not encrypted by the export passphrase.
+
+Backup exports selected groups into an authenticated encrypted .orbito file. Use a unique passphrase. Store it separately. Existing IDs win during merge. Import only your own trusted backup. Scheduling pauses, imported tasks start disabled, and Orbito reloads. Verify paths and permissions after transferring computers. Back up actual project files, global skill files and credentials separately. Credentials in vaults, run archives and checkpoints are excluded. Status export includes task names and is unencrypted.
+
+## Local release checks
+
+1. Run two read-only project jobs in separate folders, then a third in a nested folder. Check live state and final outputs.
+2. Verify failure and success with an expected report string. Repeat without a check and confirm that only explicit acceptance finishes the job.
+3. Pause a job, close to tray, quit and reopen. Confirm that unresolved permissions and interrupted work do not restart automatically.
+4. Protect a disposable file with unsaved-to-Git changes. Edit it, restore a checkpoint and verify the pre-restore version is available.
+5. Export a test workspace and import into a separate test profile. Verify Code and Cowork separation, duplicate handling, disabled schedules and wrong-password rejection.
+6. Compare installed Windows application startup, project switching and first visible text with the same JCode model and prompt. The System tab shows local timings, not comparative CLI benchmarks.

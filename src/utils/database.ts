@@ -5,6 +5,9 @@ let db: Database | null = null
 let dbInitPromise: Promise<Database> | null = null
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS run_history (id INTEGER PRIMARY KEY,task TEXT,project TEXT,agent TEXT,at INTEGER,status TEXT,elapsed INTEGER,tools INTEGER,tokens INTEGER,content TEXT);
+CREATE INDEX IF NOT EXISTS history_project ON run_history(project,at);
+CREATE TABLE IF NOT EXISTS checkpoints (id INTEGER PRIMARY KEY,project TEXT,root TEXT,file TEXT,at INTEGER,content TEXT);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT '',

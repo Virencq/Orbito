@@ -97,6 +97,7 @@ interface AppState {
 
   // Actions - Sessions
   createSession: () => string
+  createReportSession: (name:string, projectId?:string)=>Promise<string>
   createCodeSession: (projectId?: string | null) => string
   deleteSession: (id: string) => void
   deleteMessage: (sessionId: string, messageId: string) => void
@@ -293,6 +294,26 @@ export const useAppStore = create<AppState>()(
           sessionMessages: { ...state.sessionMessages, [id]: [] },
         }))
         db.createSession(id, 'New Chat').catch(console.warn)
+        return id
+      },
+
+      createReportSession: async (name,projectId) => {
+        const id=generateId()
+        const now=Date.now()
+        const workspace=useWorkspaceStore.getState()
+        const code=workspace.codeProjects.some(p=>p.id===projectId)
+        const project=workspace.projects.find(p=>p.id===projectId)
+        const session:Session=enrichSession({id,title:name,model:'',createdAt:now,updatedAt:now})
+        await db.createSession(id,name)
+        set(state=>({
+          sessions:[...state.sessions,session],
+          codeSessionIds:code?[...state.codeSessionIds,id]:state.codeSessionIds,
+          sessionMessages:{...state.sessionMessages,[id]:[]},
+        }))
+        if(project){
+          const latest=useWorkspaceStore.getState().projects.find(p=>p.id===projectId)
+          if(latest) workspace.updateProject(project.id,{sessionIds:[...(latest.sessionIds??[]),id]})
+        }
         return id
       },
 

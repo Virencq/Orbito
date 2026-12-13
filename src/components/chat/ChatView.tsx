@@ -1,3 +1,4 @@
+import { projectContext, protect } from "../../utils/projectOperations"
 import { workerPart } from '../../utils/swarmRoster'
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { create } from 'zustand'
@@ -391,6 +392,16 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           updateSessionTitle(sid, content.slice(0, 40) + (content.length > 40 ? '...' : ''))
         }
 
+        // Local drafts always require review before a schedule becomes active.
+        const workflow=/^\/workflow\s+(.+?)\s*\|\s*([\s\S]+)$/i.exec(content.trim())
+        if(workflow&&!images?.length){
+          const messageId='draft-'+crypto.randomUUID()
+          window.dispatchEvent(new CustomEvent('orbito:workflow',{detail:{projectId:activeProject?.id,when:workflow[1],text:workflow[2]}}))
+          await complete({info:{id:messageId,sessionID:sid,role:'assistant',time:{created:Date.now()}},
+            parts:[{id:messageId+'-text',type:'text',sessionID:sid,messageID:messageId,text:'Workflow drafted. Review the project and schedule in Operations before enabling it.'}]})
+          return
+        }
+
         // Version diagnostics are local CLI commands, not model prompts. Keep them
         // independent of project context, ACP initialization and swarm orchestration.
         if (!images?.length && /^(?:jcode\s+(?:version|--version|-v)|\/jcode\s+version)$/i.test(content.trim())) {
@@ -510,6 +521,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
 
         let enrichedContent = content
         const allContextBlocks = [...blocks, ...projectFileInstructionBlocks.map((block) => `## Project Instruction File\n${block}`)]
+        const reference = projectContext(activeProject?.id,content)
+        if(reference) allContextBlocks.push(reference)
+        await protect(activeProject?.id,activeProject?.path)
+        if(!current()) return
         if (allContextBlocks.length > 0) {
           const header = activeAgent ? `[Agent: ${activeAgent.name}]` : '[Global Context]'
           enrichedContent = `${header}\n---\n${allContextBlocks.join('\n\n')}\n---\n\n${content}`

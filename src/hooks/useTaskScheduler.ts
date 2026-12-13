@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event'
 import { useEffect } from 'react'
 import { useTaskStore } from '../stores'
 
@@ -38,11 +39,24 @@ export function useTaskScheduler() {
       })
       void runTick()
     }, 1200)
-    const id = window.setInterval(() => { void runTick() }, 30_000)
+    let id: number | undefined
+    let off: (() => void) | undefined
+    const fallback = () => {
+      if (!disposed) id = window.setInterval(runTick, 30_000)
+    }
+    if ('__TAURI_INTERNALS__' in window) {
+      void listen('orbito-scheduler', runTick)
+        .then((fn) => {
+          if (disposed) fn()
+          else off = fn
+        })
+        .catch(fallback)
+    } else fallback()
 
     return () => {
       disposed = true
       window.clearTimeout(startup)
+      off?.()
       window.clearInterval(id)
     }
   }, [refresh, tick])

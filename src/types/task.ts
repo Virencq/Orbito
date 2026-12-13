@@ -91,6 +91,9 @@ export interface ScheduledTask {
   acceptanceCriteria?: string
   continuationAttempts?: number
   maxContinuationAttempts?: number
+  verification?: {check:string; contains:string}
+  reviewRequired?: boolean
+  failures?: number
   lastProgress?: string
   lastError?: string
   createdAt: number
