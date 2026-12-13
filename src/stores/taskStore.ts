@@ -1,5 +1,5 @@
 import { conflict, history, outcome, policy, recover, useOperations } from '../utils/operations'
-import { lead, prepareConnectors, projectContext, protect, verify } from '../utils/projectOperations'
+import { lead, prepareConnectors, projectContext, projectInstructions, protect, verify } from '../utils/projectOperations'
 import { getDatabase, setSetting } from '../utils/database'
 import { endRunRoster, reportRunWorker } from '../utils/swarmRoster'
 import { create } from 'zustand'
@@ -64,6 +64,7 @@ interface TaskState {
     acceptanceCriteria?: string
     workspaceDir?: string
     swarmMode?: 'automatic' | 'swarm'
+    agentRuntime?: TaskAgentRuntime
   }) => Promise<ScheduledTask>
   respondToProjectRun: (id: string, response: string) => Promise<void>
   approveProjectRunTool: (id: string, approved: boolean) => Promise<void>
@@ -100,12 +101,14 @@ function nextRun(task: ScheduledTask, from = Date.now()) {
   return nextScheduledRunAt(task.schedule, from)
 }
 
-function runtimePrompt(task: ScheduledTask, context: string[] = [], projectInstructions: string[] = []) {
+function runtimePrompt(task: ScheduledTask, context: string[] = [], instructionFiles: string[] = []) {
+  const savedInstructions = projectInstructions(task.projectId)
   return [
+    savedInstructions ? '## Project Instructions\n' + savedInstructions : '',
     projectContext(task.projectId, task.prompt),
     task.agentRuntime?.agentSystemPrompt,
     task.agentRuntime?.agentSkillsBlock,
-    projectInstructions.length ? '## Project instruction files\n' + projectInstructions.join('\n\n') : '',
+    instructionFiles.length ? '## Project instruction files\n' + instructionFiles.join('\n\n') : '',
     task.runUntilComplete
       ? [
           '## Persistent project execution contract',
@@ -167,7 +170,7 @@ async function executeTask(
       onText: (_partId, delta) => {
         output += delta
       },
-      onSubagent: task.runUntilComplete ? (update) => reportRunWorker(task.id, session.id, update) : undefined,
+      onSubagent: task.runUntilComplete || task.projectId ? (update) => reportRunWorker(task.id, session.id, update) : undefined,
       onToolApproval: (request) => onApproval?.(request, session.id),
     })
 
@@ -311,6 +314,7 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         schedule: data.schedule,
         skills: data.skills || [],
         projectId: data.projectId,
+        swarmMode: data.swarmMode,
         agentRuntime: data.agentRuntime,
         contextFrom: data.contextFrom || [],
         model: data.model,
@@ -344,7 +348,7 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         swarmMode: data.swarmMode ?? 'automatic',
         continuationAttempts: 0,
         maxContinuationAttempts: policy(data.projectId).cycles,
-        agentRuntime: lead(data.projectId, data.workspaceDir),
+        agentRuntime: data.agentRuntime ?? lead(data.projectId, data.workspaceDir),
         verification: { check: policy(data.projectId).check, contains: policy(data.projectId).contains },
         workspaceDir: data.workspaceDir,
         deliver: 'chat',
