@@ -335,11 +335,19 @@ export const useTaskStore = create<TaskState>()((set, get) => {
     },
 
     startProjectRun: async (data) => {
+      const goal = data.goal.trim()
+      if (!goal) throw new Error('A concrete project goal is required.')
+      // Repeated submissions should not launch overlapping copies of the same job.
+      const existing = get().tasks.find((task) => task.projectId === data.projectId &&
+        task.runUntilComplete && task.prompt === goal &&
+        (task.enabled || task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'running') &&
+        task.lastStatus !== 'completed' && task.lastStatus !== 'cancelled')
+      if (existing) return existing
       const now = Date.now()
       const task: ScheduledTask = {
         id: crypto.randomUUID(),
         name: data.name.trim() ? 'Project: ' + data.name.trim() : 'Project execution',
-        prompt: data.goal.trim(),
+        prompt: goal,
         schedule: { kind: 'once', runAt: new Date(now).toISOString(), display: 'Project run until complete' },
         skills: [],
         projectId: data.projectId,
