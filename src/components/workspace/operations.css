@@ -47,8 +47,18 @@
   padding: 6px 10px;
   max-width: 100%;
 }
-.operations option {
-  color: #222;
+.operations select {
+  color-scheme: light;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+.dark .operations select {
+  color-scheme: dark;
+}
+.operations select option,
+.operations select optgroup {
+  background-color: var(--color-surface);
+  color: var(--color-text);
 }
 .operations nav button {
   border-color: transparent;
