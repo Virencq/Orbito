@@ -97,3 +97,15 @@ it('preserves the exact project instructions and swarm mode for scheduled execut
     useWorkspaceStore.setState({ projects: previous })
   }
 })
+
+it('registers an explicit persistent run only once and retains its runtime snapshot', async () => {
+  useOperations.setState({ paused: true })
+  const input = { projectId: 'a', name: 'Review', goal: 'Check evidence', workspaceDir: '/one',
+    swarmMode: 'swarm' as const, agentRuntime: { agentName: 'Coordinator', capturedAt: 1 } }
+  const first = await store().startProjectRun(input)
+  const second = await store().startProjectRun(input)
+  expect(second.id).toBe(first.id)
+  expect(store().tasks).toHaveLength(1)
+  expect(first).toMatchObject({ runUntilComplete: true, swarmMode: 'swarm', agentRuntime: input.agentRuntime })
+  expect(jc.prompt).not.toHaveBeenCalled()
+})
