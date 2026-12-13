@@ -457,6 +457,7 @@ export default function Operations({
                     schedule: parsed,
                     projectId: id,
                     workspaceDir: project?.path,
+                    swarmMode: project?.swarmMode,
                     agentRuntime: lead(id, project?.path),
                   })
                 })
