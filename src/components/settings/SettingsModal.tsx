@@ -1,3 +1,4 @@
+import { TextSizeSetting } from './TextSizeSetting'
 import { useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
@@ -398,7 +399,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                     <div className="flex flex-col mb-6">
                       <h4 className="section-eyebrow mb-2">Visual style</h4>
                       <h2 className="text-xl font-semibold text-text tracking-[-0.02em]">Interface theme</h2>
-                      <p className="text-[13px] text-text-tertiary mt-1">Choose the appearance of Cowork.</p>
+                      <p className="text-[13px] text-text-tertiary mt-1">Choose the appearance of Orbito.</p>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       {(['light', 'dark'] as const).map((th) => (
@@ -431,6 +432,8 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                         </button>
                       ))}
                     </div>
+
+                    <TextSizeSetting />
 
                     {/* Color Scheme Picker */}
                     <div className="mt-8 pt-7 border-t border-border">

@@ -11,6 +11,9 @@ import {
   normalizeKokoroSpeakerId,
   type KokoroSpeakerId,
 } from '../config/kokoroVoices'
+
+export type TextSize = 'compact' | 'small' | 'default' | 'large' | 'largest'
+
 // Coalesce rapid persist writes (notably streaming token updates) into one
 // localStorage write every 500 ms. SQLite remains authoritative for messages.
 let persistWriteTimer: ReturnType<typeof setTimeout> | undefined
@@ -63,6 +66,8 @@ interface AppState {
   customProviders: ProviderInfo[]
 
   // UI
+  textSize: TextSize
+  setTextSize: (size: TextSize) => void
   theme: 'light' | 'dark'
   colorScheme: string
   locale: string
@@ -175,6 +180,8 @@ export const useAppStore = create<AppState>()(
       providerList: [],
       customProviders: [],
 
+      textSize: 'default',
+      setTextSize: (textSize) => set({ textSize }),
       theme: 'light',
       colorScheme: DEFAULT_COLOR_SCHEME,
       locale: i18n.language?.startsWith('zh') ? 'zh' : 'en',
@@ -705,6 +712,7 @@ export const useAppStore = create<AppState>()(
         activeProvider: state.activeProvider,
         providerConfigs: redactProviderConfigs(state.providerConfigs),
         customProviders: state.customProviders,
+        textSize: state.textSize,
         theme: state.theme,
         colorScheme: state.colorScheme,
         locale: state.locale,
