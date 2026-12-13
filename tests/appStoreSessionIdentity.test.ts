@@ -169,6 +169,15 @@ describe('app store session identity', () => {
     expect(useAppStore.getState().codeSessionIds).toContain(codeSessionId)
   })
 
+  it('removes a deleted chat from all Cowork project session links', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    useWorkspaceStore.getState().addProject({ name: 'Project deletion', path: '/project', sessionId: 'deleted-chat', sessionIds: ['kept-chat', 'deleted-chat'] })
+    useAppStore.getState().deleteSession('deleted-chat')
+    const project = useWorkspaceStore.getState().projects.find((item) => item.name === 'Project deletion')
+    expect(project?.sessionIds).toEqual(['kept-chat'])
+    expect(project?.sessionId).toBe('kept-chat')
+  })
+
   it('removes deleted Code sessions from Code-only state without changing Cowork selection', async () => {
     const { useAppStore } = await import('../src/stores/appStore')
     useAppStore.setState({
