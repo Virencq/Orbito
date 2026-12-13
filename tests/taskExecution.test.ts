@@ -1,6 +1,7 @@
 import { it, expect, vi, beforeEach } from 'vitest'
 import { useTaskStore } from '../src/stores/taskStore'
 import { useOperations } from '../src/utils/operations'
+import { useWorkspaceStore } from '../src/stores/workspaceStore'
 import { invoke } from '@tauri-apps/api/core'
 import * as jc from '../src/utils/jcodeClient'
 import type { ScheduledTask } from '../src/types/task'
@@ -76,4 +77,23 @@ it('uses an independent result for the subscribed project', async () => {
   await store().triggerRun('a')
   expect(store().tasks[0].lastStatus).toBe('completed')
   expect(invoke).toHaveBeenCalledWith('project_text', { root: '/one', file: 'answer.md' })
+})
+
+it('preserves the exact project instructions and swarm mode for scheduled execution', async () => {
+  const previous = useWorkspaceStore.getState().projects
+  try {
+    useWorkspaceStore.setState({ projects: [
+      { id: 'other', name: 'Other', path: '/one', instructions: 'Do not use this instruction', createdAt: 0, updatedAt: 0 },
+      { id: 'a', name: 'Test project', path: '/one', instructions: 'Verify evidence before reporting.', createdAt: 0, updatedAt: 0 },
+    ] })
+    useTaskStore.setState({ tasks: [{ ...run('a', '/one'), swarmMode: 'swarm' }] })
+    vi.mocked(jc.prompt).mockResolvedValue({ text: 'report\nORBITO_PROJECT_STATE: COMPLETE' })
+    await store().triggerRun('a')
+    const [, promptText, options] = vi.mocked(jc.prompt).mock.calls[0]
+    expect(promptText).toContain('Verify evidence before reporting.')
+    expect(promptText).not.toContain('Do not use this instruction')
+    expect(options?.executionMode).toBe('swarm')
+  } finally {
+    useWorkspaceStore.setState({ projects: previous })
+  }
 })
