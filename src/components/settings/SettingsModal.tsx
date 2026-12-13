@@ -10,6 +10,7 @@ import { WebSearchSettings } from '../websearch'
 import { ScrollShadow } from "@heroui/react"
 import i18n from '../../i18n'
 import { COLOR_SCHEMES } from '../../themes'
+import { ClaudeLocalImport } from '../workspace/ClaudeLocalImport'
 import { ImportLibraryButton } from '../workspace/WorkspaceLibraryPage'
 import { useMCPStore } from '../../stores/mcpStore'
 import { JCodeModelControls } from './JCodeModelControls'
@@ -281,7 +282,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
               { id: 'skills', icon: Sparkles, label: 'Skills' },
               { id: 'websearch', icon: Globe, label: 'Web Search' },
               { id: 'appearance', icon: theme === 'light' ? Sun : Moon, label: 'Appearance' },
-              { id: 'library', icon: Upload, label: 'Import Claude Cowork' },
+              { id: 'library', icon: Upload, label: 'Import Claude Desktop' },
             ].map((item) => (
               <button
                 key={item.id}
@@ -329,7 +330,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
               {activeTab === 'skills' && 'Skills'}
               {activeTab === 'websearch' && 'Web Search'}
               {activeTab === 'appearance' && 'Appearance'}
-              {activeTab === 'library' && 'Import Claude Cowork'}
+              {activeTab === 'library' && 'Import Claude Desktop'}
               </h3>
               <p className="text-[12px] text-text-tertiary mt-1">Runtime and workspace configuration for the installed JCode CLI.</p>
             </div>
@@ -352,15 +353,16 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                 <div className="max-w-3xl mx-auto space-y-5">
                   <div>
                     <div className="section-eyebrow mb-2">Migration</div>
-                    <h4 className="text-xl font-semibold text-text">Bring your Claude work into Cowork</h4>
+                    <h4 className="text-xl font-semibold text-text">Bring your Claude work into Orbito</h4>
                     <p className="mt-1 text-[13px] leading-6 text-text-tertiary">
-                      Import a Claude data-export ZIP, conversations.json file, or Cowork backup bundle. Supported chats, projects, artifacts, skills, and connector definitions are merged into Cowork without replacing existing data.
+                      Scan this PC or choose a Claude export ZIP, conversations.json file, or Cowork backup.
                     </p>
                   </div>
+                  <ClaudeLocalImport />
                   <div className="rounded-xl border border-border bg-surface p-5">
                     <div className="flex items-center justify-between gap-5">
                       <div>
-                        <div className="text-[14px] font-semibold text-text">Import Claude Cowork data</div>
+                        <div className="text-[14px] font-semibold text-text">Import Claude Desktop data</div>
                         <p className="mt-1 text-[12px] leading-5 text-text-tertiary">Choose the export or backup file. Chat history is added to your conversation list; duplicate chat IDs and connector names are skipped.</p>
                       </div>
                       <ImportLibraryButton />
@@ -384,9 +386,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                   <div className="rounded-xl border border-[#d97745]/20 bg-[#fff8f3] p-5">
                     <div className="text-[13px] font-semibold text-[#684f42]">About Claude imports</div>
                     <p className="mt-1 text-[12px] leading-5 text-[#8b6d5b]">
-                      Claude provides a personal data export, but it does not provide a general API that lets this app pull private projects, connectors, or artifacts directly.
-                      This workflow imports data present in the selected file. Local project folders, plugin packages, and credentials that are not included in the export must be added or reconnected separately. Imported plugin/configuration files are not executed automatically.
-                    </p>
+                      Local import reads supported Chat and Cowork text, project metadata and Markdown memory. Attachments, tool logs, Code transcripts, protected credentials and cloud-only data are excluded. Re-scan to add new messages.</p>
                   </div>
                 </div>
               </ScrollShadow>

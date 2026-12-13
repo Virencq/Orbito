@@ -23,7 +23,12 @@ export function ArtifactsPage({ onOpenArtifact }: ArtifactsPageProps) {
     onOpenArtifact?.(artifactId)
   }
 
-  const openArtifact = (artifactId: string) => onOpenArtifact?.(artifactId)
+  const [noteId, setNoteId] = useState<string>()
+  const note = artifacts.find(a => a.id === noteId)
+  const openArtifact = (artifactId: string) => {
+    if (artifacts.some(a => a.id === artifactId && a.type === 'memory')) setNoteId(artifactId)
+    else onOpenArtifact?.(artifactId)
+  }
   const visible = useMemo(() => artifacts.filter(a =>
     (filter === 'all' || pinnedArtifactIds.includes(a.id)) &&
     a.name.toLowerCase().includes(query.toLowerCase())
@@ -50,12 +55,20 @@ export function ArtifactsPage({ onOpenArtifact }: ArtifactsPageProps) {
           <button onClick={() => setFilter('all')} className={`pb-2 border-b-2 ${filter === 'all' ? 'border-[#e5e1dd] font-semibold text-[#27231f]' : 'border-transparent text-[#777069]'}`}>All</button>
           <button onClick={() => setFilter('pinned')} className={`pb-2 border-b-2 ${filter === 'pinned' ? 'border-[#e5e1dd] font-semibold text-[#27231f]' : 'border-transparent text-[#777069]'}`}>Pinned</button>
         </div>
+        {note && (
+          <dialog ref={el => { if (el && !el.open) el.showModal() }} onClose={() => setNoteId(undefined)}
+            className="m-auto max-h-[80vh] w-[min(720px,90vw)] overflow-auto rounded-xl bg-surface p-6 text-text backdrop:bg-black/40">
+            <form method="dialog"><button className="float-right">Close</button></form>
+            <h3 className="font-semibold">{note.name}</h3>
+            <pre className="mt-4 whitespace-pre-wrap break-words text-sm">{note.content}</pre>
+          </dialog>
+        )}
         {visible.length ? (
           <div className="grid grid-cols-3 gap-5">
             {visible.map(a => (
               <div key={a.id} className="overflow-hidden rounded-xl border border-[#e0dbd5] bg-white hover:shadow-sm transition">
                 <div onClick={() => openArtifact(a.id)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') openArtifact(a.id) }} className="block w-full text-left cursor-pointer"><div className="h-[170px] bg-[#f5f3f0] relative overflow-hidden">
-                  {a.content && /<(!doctype|html|body|div|table|style|script)/i.test(a.content) ? (
+                  {a.type !== 'memory' && a.content && /<(!doctype|html|body|div|table|style|script)/i.test(a.content) ? (
                     <iframe title={a.name} srcDoc={a.content} className="h-full w-full border-0 pointer-events-none bg-white" sandbox="" />
                   ) : (
                     <div className="h-full p-4 font-mono text-[8px] leading-3 text-[#777069] overflow-hidden whitespace-pre-wrap">{a.content || 'Artifact preview'}</div>

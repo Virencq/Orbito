@@ -1,3 +1,4 @@
+mod claude_import;
 mod agent_profiles;
 mod commands;
 mod dictation;
@@ -250,6 +251,8 @@ pub fn run() {
             skills_cli::skills_cli_remove,
             skills_cli::delete_skill_files,
             skills_cli::create_skill_file,
+            claude_import::scan_claude_3p,
+            claude_import::copy_claude_skill,
             skill_installer::extract_skill_zip,
             mcp_connect,
             mcp_disconnect,

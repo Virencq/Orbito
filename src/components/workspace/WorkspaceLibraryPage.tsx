@@ -6,8 +6,7 @@ import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useSkillStore } from '../../stores/skillStore'
 import { useMCPStore } from '../../stores/mcpStore'
 import { useAppStore } from '../../stores'
-import * as db from '../../utils/database'
-import type { KiloMessage, MessagePart } from '../../types'
+import { importChats } from './claudeMigration'
 
 type Section = 'projects' | 'artifacts' | 'skills' | 'connectors'
 
@@ -19,6 +18,7 @@ export async function importWorkspaceFile(file: File): Promise<string> {
   let archiveProjects: { id: string; name: string; instructions?: string; createdAt: number; updatedAt: number }[] = []
   let archiveArtifacts: { id: string; name: string; type: string; content: string; createdAt: number; updatedAt: number }[] = []
   let archiveConnectors: any[] = []
+  const localChats: any[] = []
   if (file.name.toLowerCase().endsWith('.zip')) {
     zip = await JSZip.loadAsync(await file.arrayBuffer())
     const entries = Object.values(zip.files) as JSZip.JSZipObject[]
@@ -37,7 +37,7 @@ export async function importWorkspaceFile(file: File): Promise<string> {
     } else {
       bundle = {}
     }
-    if (claudePortable && zip) {
+    if (zip && (claudePortable || entries.some(f=>f.name.startsWith('claude-desktop/appdata/local-agent-mode-sessions/')))) {
       const allFiles = Object.values(zip.files) as JSZip.JSZipObject[]
       const skillFiles = allFiles.filter((f) => !f.dir && /(?:^|[/\\\\])skills?[/\\\\][^/\\\\]+[/\\\\]SKILL\.md$/i.test(f.name))
       for (const skillFile of skillFiles) {
@@ -57,12 +57,12 @@ export async function importWorkspaceFile(file: File): Promise<string> {
       for (const entry of localJsons) {
         try {
           const data = JSON.parse(await entry.async('text'))
-          const projectName = String(data.name || data.projectName || data.title || '')
-          if (projectName && !archiveProjects.some((p) => p.name === projectName)) archiveProjects.push({ id: 'claude-session-' + entry.name.split('/').slice(-2, -1)[0], name: projectName, instructions: typeof data.instructions === 'string' ? data.instructions : undefined, createdAt: toTimestamp(data.createdAt || data.created_at) || Date.now(), updatedAt: toTimestamp(data.updatedAt || data.updated_at) || Date.now() })
+          const projectName = String(data.projectName || data.spaceName || '')
+          const projectId = data.projectId || data.spaceId || (projectName && 'claude-session-' + projectName)
+          if (projectName && !archiveProjects.some((p) => p.name === projectName)) archiveProjects.push({ id: projectId, name: projectName, instructions: typeof data.instructions === 'string' ? data.instructions : undefined, createdAt: toTimestamp(data.createdAt || data.created_at) || Date.now(), updatedAt: toTimestamp(data.updatedAt || data.updated_at) || Date.now() })
           const messages = Array.isArray(data.chat_messages) ? data.chat_messages : Array.isArray(data.messages) ? data.messages : []
           if (messages.length) {
-            const title = projectName || entry.name.split('/').pop() || 'Claude Cowork session'
-            archiveArtifacts.push({ id: 'claude-session-export-' + entry.name.replace(/[^a-zA-Z0-9_-]/g, '-'), name: title + ' (session metadata)', type: 'session-metadata', content: JSON.stringify(data, null, 2), createdAt: Date.now(), updatedAt: Date.now() })
+            localChats.push({ ...data, projectId, id:data.id || data.sessionId || entry.name.split('/').pop()?.replace(/\.json$/i,''), messages })
           }
           const mcpServers = data.mcpServers || data.mcp_servers
           if (mcpServers && typeof mcpServers === 'object') {
@@ -81,15 +81,16 @@ export async function importWorkspaceFile(file: File): Promise<string> {
     else throw new Error('This JSON file does not look like a Claude conversation export.')
   }
   if (!bundle || typeof bundle !== 'object') throw new Error('The selected file is not a supported Claude export or Cowork bundle.')
-  const counts = useWorkspaceStore.getState().importBundle({
-    projects: [...(Array.isArray(bundle.projects) ? bundle.projects : []), ...archiveProjects],
-    artifacts: [...(Array.isArray(bundle.artifacts) ? bundle.artifacts : []), ...archiveArtifacts],
+  const workspace = useWorkspaceStore.getState()
+  const counts = workspace.importBundle({
+    projects: [...(Array.isArray(bundle.projects) ? bundle.projects : []), ...archiveProjects].map(p => ({...p, id:p.id || p.uuid})).filter(p => !workspace.projects.some(x => x.id === p.id)),
+    artifacts: [...(Array.isArray(bundle.artifacts) ? bundle.artifacts : []), ...archiveArtifacts].filter(a => !workspace.artifacts.some(x => x.id === a.id)),
   })
   let importedSkills = 0
   const skills = [...(Array.isArray(bundle.skills) ? bundle.skills : []), ...archiveSkills]
   const seenSkillNames = new Set<string>()
   for (const skill of skills) {
-    if (skill?.name && (skill.content || skill.body) && !seenSkillNames.has(String(skill.name).toLowerCase())) {
+    if (skill?.name && (skill.content || skill.body) && !seenSkillNames.has(String(skill.name).toLowerCase()) && !useSkillStore.getState().skills.some(s=>s.name.toLowerCase()===String(skill.name).toLowerCase())) {
       seenSkillNames.add(String(skill.name).toLowerCase())
       await useSkillStore.getState().addSkill(skill.name, skill.description || '', skill.content || skill.body)
       importedSkills++
@@ -99,45 +100,19 @@ export async function importWorkspaceFile(file: File): Promise<string> {
   const connectors = [...(Array.isArray(bundle.connectors) ? bundle.connectors : []), ...archiveConnectors]
   for (const connector of connectors) {
     if (connector?.name && connector?.type && !useMCPStore.getState().servers.some((s) => s.name === connector.name)) {
-      useMCPStore.getState().addServer({ ...connector, env: undefined, headers: undefined })
+      useMCPStore.getState().addServer({ ...connector, env: undefined, headers: undefined, disabled: true })
       importedConnectors++
     }
   }
   const conversations: any[] = Array.isArray(bundle.conversations) ? bundle.conversations : Array.isArray(bundle.chats) ? bundle.chats : Array.isArray(bundle.chat_history) ? bundle.chat_history : []
-  let importedChats = 0
-  let importedMessages = 0
-  const existingSessions = await db.getAllSessions()
-  const existingIds = new Set(existingSessions.map((session) => session.id))
-  for (const conversation of conversations) {
-    if (!conversation || typeof conversation !== 'object') continue
-    const originalId = String(conversation.uuid || conversation.id || conversation.conversation_id || '')
-    const stableSourceId = originalId || String(conversation.name || conversation.title || 'chat') + '-' + String(conversation.created_at || '')
-    const sessionId = 'claude-' + stableSourceId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80)
-    if (existingIds.has(sessionId)) continue
-    const rawMessages: any[] = Array.isArray(conversation.chat_messages) ? conversation.chat_messages : Array.isArray(conversation.messages) ? conversation.messages : []
-    if (!rawMessages.length) continue
-    const title = String(conversation.name || conversation.title || 'Imported Claude chat').trim() || 'Imported Claude chat'
-    const createdAt = toTimestamp(conversation.created_at) || Date.now()
-    await db.createSession(sessionId, title)
-    for (let index = 0; index < rawMessages.length; index++) {
-      const raw = rawMessages[index]
-      const sender = String(raw.sender || raw.role || raw.author?.role || '').toLowerCase()
-      const role: 'user' | 'assistant' = ['human', 'user'].includes(sender) ? 'user' : 'assistant'
-      const textContent = extractClaudeMessageText(raw)
-      if (!textContent) continue
-      const messageId = ('claude-' + sessionId + '-' + index).slice(0, 120)
-      const created = toTimestamp(raw.created_at || raw.updated_at) || createdAt + index
-      const parts: MessagePart[] = [{ id: messageId + '-text', type: 'text', text: textContent, time: { created } }]
-      const message: KiloMessage = { info: { id: messageId, sessionID: sessionId, role, time: { created } }, parts }
-      await db.saveMessage(messageId, sessionId, role, parts, message.info as unknown as Record<string, unknown>)
-      importedMessages++
-    }
-    importedChats++
-    existingIds.add(sessionId)
+  const {added:importedChats,messages:importedMessages,links}=await importChats([...conversations,...localChats])
+  for (const [projectId, ids] of links) {
+    const current = useWorkspaceStore.getState()
+    const project = current.projects.find(p => p.id === projectId)
+    if (project) current.updateProject(project.id, {sessionIds:[...new Set([...(project.sessionIds || []), ...ids])]})
   }
-  await useAppStore.getState().loadFromDb()
   const sourceLabel = claudePortable ? 'ClaudePortable backup' : 'export/bundle'
-  const note = claudePortable ? ' ClaudePortable stores most Desktop chat history in LevelDB; raw history is preserved in the archive but is not yet decoded into Cowork chats.' : ''
+  const note = claudePortable ? ' For local 3P session logs, use Scan this computer in Settings.' : ''
   return 'Import complete (' + sourceLabel + '): ' + counts.projects + ' projects, ' + importedChats + ' chats, ' + importedMessages + ' messages, ' + counts.artifacts + ' artifacts, ' + importedSkills + ' skills, and ' + importedConnectors + ' connectors.' + note
 }
 function toTimestamp(value: unknown): number | null {
@@ -151,13 +126,6 @@ function toTimestamp(value: unknown): number | null {
   return null
 }
 
-function extractClaudeMessageText(message: any): string {
-  if (typeof message.text === 'string' && message.text.trim()) return message.text
-  if (typeof message.content === 'string') return message.content
-  if (Array.isArray(message.content)) return message.content.map((part: any) => typeof part === 'string' ? part : (typeof part?.text === 'string' ? part.text : typeof part?.content === 'string' ? part.content : '')).filter(Boolean).join('\n')
-  if (Array.isArray(message.message?.content)) return message.message.content.map((part: any) => typeof part === 'string' ? part : (part?.text || '')).filter(Boolean).join('\n')
-  return ''
-}
 export function ImportLibraryButton({ className = '' }: { className?: string }) {
   const [message, setMessage] = useState('')
   return (
@@ -165,8 +133,8 @@ export function ImportLibraryButton({ className = '' }: { className?: string }) 
       <Upload size={15}/> Import Claude Cowork
       <input type="file" className="hidden" accept=".json,.zip" onChange={async (e) => {
         const f = e.target.files?.[0]
-        if (f) setMessage(await importWorkspaceFile(f).catch((err) => err instanceof Error ? err.message : 'Import failed.'))
         e.currentTarget.value = ''
+        if (f) setMessage(await importWorkspaceFile(f).catch((err) => err instanceof Error ? err.message : 'Import failed.'))
       }} />
       {message && <span role="status" className="ml-2 max-w-[280px] text-[11px] font-medium text-text-secondary">{message}</span>}
     </label>
@@ -235,7 +203,7 @@ export function WorkspaceLibraryPage({ initialSection = 'projects' }: { initialS
         )}
 
         {section === 'artifacts' && (
-          <div className="space-y-2">{artifacts.map(a => <div key={a.id} className="rounded-xl border border-[#e5dfd8] bg-white p-4"><div className="text-[13px] font-semibold">{a.name}</div><div className="mt-1 text-[11px] text-[#978f87]">{a.type || 'Artifact'}{a.path ? ` · ${a.path}` : ''}</div></div>)}{artifacts.length === 0 && <div className="rounded-xl border border-[#e5dfd8] bg-white p-10 text-center text-[12px] text-[#978f87]">No artifacts yet. Artifacts created by JCode can be registered here as they are produced.</div>}</div>
+          <div className="space-y-2">{artifacts.map(a => <div key={a.id} className="rounded-xl border border-[#e5dfd8] bg-white p-4"><div className="text-[13px] font-semibold">{a.name}</div><div className="mt-1 text-[11px] text-[#978f87]">{a.type || 'Artifact'}{a.path ? ` · ${a.path}` : ''}</div>{a.type==='memory' && <details><summary className="cursor-pointer">Read note</summary><pre className="whitespace-pre-wrap break-words">{a.content}</pre></details>}</div>)}{artifacts.length === 0 && <div className="rounded-xl border border-[#e5dfd8] bg-white p-10 text-center text-[12px] text-[#978f87]">No artifacts yet. Artifacts created by JCode can be registered here as they are produced.</div>}</div>
         )}
 
         {section === 'skills' && (
