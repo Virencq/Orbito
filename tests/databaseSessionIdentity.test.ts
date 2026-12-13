@@ -78,3 +78,15 @@ it('leaves the original history intact when the edited pair cannot be saved', as
   expect(execute).toHaveBeenCalledOnce()
   expect(execute.mock.calls[0][0]).toContain('INSERT INTO messages')
 })
+
+it('restores the original prompt before an assistant-first conversation without executing it', async () => {
+  const db = await import('../src/utils/database')
+  execute.mockReset()
+  select.mockReset().mockResolvedValueOnce([{ role: 'assistant', created_at: 100 }])
+  const message = await db.restoreInitialPrompt('old-chat', 'original request')
+  expect(message.info.role).toBe('user')
+  expect(message.info.time.created).toBe(99)
+  expect(execute).toHaveBeenCalledOnce()
+  select.mockResolvedValueOnce([{ role: 'user', created_at: 99 }])
+  await expect(db.restoreInitialPrompt('old-chat', 'duplicate')).rejects.toThrow('not missing')
+})

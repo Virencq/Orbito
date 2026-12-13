@@ -3,6 +3,8 @@ import { ArrowDown, LoaderCircle } from 'lucide-react'
 import { useAppStore } from '../../stores'
 import { MessageItem } from './MessageItem'
 import type { KiloMessage } from '../../types'
+import { restoreInitialPrompt } from '../../utils/database'
+import * as JCode from '../../utils/jcodeClient'
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -10,9 +12,40 @@ interface MessageListProps {
   sessionId: string
   onEdit?: (message: KiloMessage, revision: string) => void
   onDelete?: (message: KiloMessage) => void
+  canRestorePrompt?: boolean
 }
 
-export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
+export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = false }: MessageListProps) {
+  const [repairOpen, setRepairOpen] = useState(false)
+  const [repairText, setRepairText] = useState('')
+  const [repairError, setRepairError] = useState('')
+  const [repairBusy, setRepairBusy] = useState(false)
+  useEffect(() => { setRepairOpen(false); setRepairText(''); setRepairError('') }, [sessionId])
+  const repair = async () => {
+    const store = useAppStore.getState()
+    if (store.streamingMessage[sessionId] || repairBusy || !repairText.trim()) return
+    setRepairBusy(true)
+    setRepairError('')
+    try {
+      const message = await restoreInitialPrompt(sessionId, repairText)
+      const current = useAppStore.getState()
+      if (!current.sessions.some((item) => item.id === sessionId)) return
+      useAppStore.setState((state) => {
+        const existing = state.sessionMessages[sessionId]
+        if (!existing || existing[0]?.info.role !== 'assistant') return state
+        return { sessionMessages: { ...state.sessionMessages, [sessionId]: [message, ...existing] } }
+      })
+      const runtime = current.sessions.find((item) => item.id === sessionId)?.piId
+      if (runtime) {
+        current.setSessionPiId(sessionId, undefined)
+        void JCode.deleteSession(runtime).catch(() => {})
+      }
+      setRepairOpen(false)
+      setRepairText('')
+    } catch (error) {
+      setRepairError(error instanceof Error ? error.message : String(error))
+    } finally { setRepairBusy(false) }
+  }
   const saved = useAppStore((state) => state.sessionMessages[sessionId]) ?? EMPTY_MESSAGES
   const streamingMessage = useAppStore((state) => state.streamingMessage[sessionId])
   const edit = streamingMessage?.edit
@@ -147,9 +180,19 @@ export function MessageList({ sessionId, onEdit, onDelete }: MessageListProps) {
         aria-live={streamingMessage?.isStreaming ? 'off' : 'polite'}
       >
         <div ref={contentRef} className="px-2 sm:px-3">
-          {history[0]?.info.role === 'assistant' && sessionId.startsWith('claude-') && (
+          {history[0]?.info.role === 'assistant' && (
             <div role="note" className="mx-3 my-2 rounded-md border border-border px-3 py-2 text-xs text-text-secondary">
-              The original prompt is missing from this imported conversation. Re-import Claude history to recover it if the source still contains it.
+              This conversation starts with an assistant response. Its original user prompt may be missing.
+              {sessionId.startsWith('claude-') && ' Re-import Claude history to recover it from the source if available.'}
+              {canRestorePrompt && !repairOpen && <button type="button" onClick={() => setRepairOpen(true)} className="ml-2 rounded border border-border px-2 py-1 text-text">Restore original prompt</button>}
+              {canRestorePrompt && repairOpen && <form className="mt-2 space-y-2" onSubmit={(event) => { event.preventDefault(); void repair() }}>
+                <textarea aria-label="Original user prompt" value={repairText} onChange={(event) => setRepairText(event.target.value)} placeholder="Paste the exact original prompt (not a new instruction)." className="w-full rounded border border-border bg-surface p-2 text-text" rows={3}/>
+                {repairError && <div role="alert" className="text-red-500">{repairError}</div>}
+                <div className="flex gap-2">
+                  <button type="submit" disabled={repairBusy || !repairText.trim()} className="rounded bg-accent px-2 py-1 text-white disabled:opacity-50">Restore without sending</button>
+                  <button type="button" disabled={repairBusy} onClick={() => setRepairOpen(false)} className="rounded border border-border px-2 py-1">Cancel</button>
+                </div>
+              </form>}
             </div>
           )}
           {stableRows}

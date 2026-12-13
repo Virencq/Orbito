@@ -13,8 +13,9 @@ import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { invoke } from '@tauri-apps/api/core'
 import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from '../../utils/performanceDiagnostics'
 import type { ImageAttachment } from './ChatInput'
-import { Paperclip, FolderTree, MessagesSquare, ShieldAlert, Sparkles, ArrowUp, FolderKanban, ChevronDown, Asterisk } from 'lucide-react'
+import { Paperclip, ShieldAlert, Sparkles, ArrowUp, FolderKanban, ChevronDown, Asterisk } from 'lucide-react'
 import { saveEditedTurn } from '../../utils/database'
+import { withRestoredChatHistory } from '../../utils/chatContinuity'
 import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
 import { FilePreviewPanel } from '../preview'
@@ -52,10 +53,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     markCodeSession,
     sessions,
     codeWorkspaceDir,
-    leftPanelMode,
-    setLeftPanelMode,
-    sidebarCollapsed,
-    toggleSidebar,
     startStreaming,
     appendStreamingDelta,
     finishStreaming,
@@ -71,10 +68,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     markCodeSession: s.markCodeSession,
     sessions: s.sessions,
     codeWorkspaceDir: s.codeWorkspaceDir,
-    leftPanelMode: s.leftPanelMode,
-    setLeftPanelMode: s.setLeftPanelMode,
-    sidebarCollapsed: s.sidebarCollapsed,
-    toggleSidebar: s.toggleSidebar,
     startStreaming: s.startStreaming,
     appendStreamingDelta: s.appendStreamingDelta,
     finishStreaming: s.finishStreaming,
@@ -314,14 +307,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
   const loadingHistory = useAppStore((s) => !!activeSessionId && !s.sessionMessages[activeSessionId])
   const isReadOnlySession = !!session?.readOnly
 
-  const handleToggleLeftPanel = useCallback(() => {
-    const nextMode = leftPanelMode === 'sessions' ? 'files' : 'sessions'
-    setLeftPanelMode(nextMode)
-    if (sidebarCollapsed) {
-      toggleSidebar()
-    }
-  }, [leftPanelMode, setLeftPanelMode, sidebarCollapsed, toggleSidebar])
-
   const canSubmit = useCallback(() => {
     const store = useAppStore.getState()
     const id = workspaceMode === 'code' ? store.codeActiveSessionId : store.activeSessionId
@@ -370,7 +355,21 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           parts: [{ id: uid + '-0', type: 'text', text: content, sessionID: sid, messageID: uid }],
         }
         startStreaming(sid, pendingMessageId, editId ? { originalId: editId, replacement: userMessage } : undefined)
-        if (!editId) addMessage(sid, userMessage)
+        if (!editId && !(await addMessage(sid, userMessage))) {
+          setError('Your prompt could not be saved. It has been kept on screen; retry after checking local storage.')
+          return
+        }
+        if (!current()) return
+
+        // Ensure a restored session uses the complete local transcript, not a
+        // stale or partially loaded sidebar snapshot.
+        await useAppStore.getState().loadMessages(sid)
+        if (!current()) return
+        if (useAppStore.getState().chatErrors[sid]?.startsWith('Could not load chat history')) return
+        const savedHistory = useAppStore.getState().sessionMessages[sid] ?? []
+        const priorHistory = editId
+          ? savedHistory.slice(0, savedHistory.findIndex((message) => message.info.id === editId))
+          : savedHistory.filter((message) => message.info.id !== uid)
 
         const complete = async (answer: KiloMessage) => {
           if (!current()) return
@@ -462,7 +461,16 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         // with local prompt-context assembly below. The CLI process startup and
         // instruction/skill reads are independent, so awaiting them sequentially
         // unnecessarily adds both durations to the first-response path.
-        let pid = (useAppStore.getState().sessions.find(s => s.id === sid) as any)?.piId ?? null
+        let pid = useAppStore.getState().sessions.find(s => s.id === sid)?.piId ?? null
+        // An edited turn is a new branch; never leave superseded turns in the
+        // model's live runtime context. The saved branch remains until commit.
+        if (editId && pid) {
+          const previous = pid
+          pid = null
+          useAppStore.getState().setSessionPiId(sid, undefined)
+          void JCode.deleteSession(previous).catch(() => {})
+        }
+        const freshRuntime = !pid
         let jcodeSessionPromise: Promise<Awaited<ReturnType<typeof JCode.createSession>> | null> | null = null
         if (!pid) {
           const createSessionStartedAt = startPerformanceTimer()
@@ -621,7 +629,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           mode: workspaceMode,
           submitToAcpDispatchMs: elapsedPerformanceMs(submitStartedAt),
         })
-        let result = await JCode.prompt(pid!, enrichedContent, promptOptions)
+        let result = await JCode.prompt(pid!, freshRuntime ? withRestoredChatHistory(priorHistory, enrichedContent) : enrichedContent, promptOptions)
         recordPerformance('prompt.acp-request.completed', { durationMs: elapsedPerformanceMs(acpRequestStartedAt), hadError: Boolean(result.error) })
 
         // ACP session IDs are process-local. Recover automatically if an old
@@ -638,7 +646,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             useAppStore.getState().setSessionPiId(sid, pid)
             await subscribeStream(pid, sid)
             if (!current()) return
-            result = await JCode.prompt(pid, enrichedContent, promptOptions)
+            result = await JCode.prompt(pid, withRestoredChatHistory(priorHistory, enrichedContent), promptOptions)
           } catch (retryError) {
             result = {
               text: '',
@@ -653,6 +661,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
 
         if (!current()) return
         if (result.error) {
+          // A failed or interrupted runtime cannot be trusted to match SQLite.
+          // Do not automatically repeat an ambiguous, possibly side-effecting call.
+          useAppStore.getState().setSessionPiId(sid, undefined)
+          if (pid) void JCode.deleteSession(pid).catch(() => {})
           setError(result.error)
           if (!editId && useAppStore.getState().streamingMessage[sid]?.parts.length) finishStreaming(sid)
           usePetStore.getState().onError()
@@ -703,6 +715,12 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       } catch (reason) {
         if (!turn.cancelled) setError(reason instanceof Error ? reason.message : String(reason))
       } finally {
+        // Failed edits must not keep a runtime containing an uncommitted branch.
+        if (turn.editing && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId) {
+          const runtime = useAppStore.getState().sessions.find((item) => item.id === sessionId)?.piId
+          useAppStore.getState().setSessionPiId(sessionId, undefined)
+          if (runtime) void JCode.deleteSession(runtime).catch(() => {})
+        }
         if (subscribed) {
           streamUnsubsRef.current.get(subscribed)?.()
           streamUnsubsRef.current.delete(subscribed)
@@ -740,6 +758,11 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     } else {
       deleteMessage(activeSessionId, message.info.id)
     }
+    const runtime = useAppStore.getState().sessions.find((item) => item.id === activeSessionId)?.piId
+    if (runtime) {
+      useAppStore.getState().setSessionPiId(activeSessionId, undefined)
+      void JCode.deleteSession(runtime).catch(() => {})
+    }
   }, [activeSessionId, deleteMessage, deleteMessagesFrom])
 
   const abort = useCallback(() => {
@@ -752,7 +775,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     }
     if (activeSessionId) flushPendingText(activeSessionId)
     if (activeJCodeSessionId) {
-      void JCode.abortSession(activeJCodeSessionId).catch(console.warn)
+      useAppStore.getState().setSessionPiId(activeSessionId!, undefined)
+      void JCode.abortSession(activeJCodeSessionId).catch(console.warn).finally(() => JCode.deleteSession(activeJCodeSessionId).catch(() => {}))
       streamUnsubsRef.current.get(activeJCodeSessionId)?.()
       streamUnsubsRef.current.delete(activeJCodeSessionId)
     }
@@ -944,15 +968,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     >
       {/* Main chat area */}
       <div className="flex-1 min-h-0 min-w-0 flex flex-col bg-transparent h-full overflow-hidden relative">
-        {!embedded && <div className="absolute top-4 right-4 z-40">
-          <button
-            onClick={handleToggleLeftPanel}
-            className="inline-flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-[11px] font-semibold text-text-secondary transition-colors duration-150 hover:border-accent/30 hover:text-accent"
-          >
-            {leftPanelMode === 'files' ? <MessagesSquare size={14} /> : <FolderTree size={14} />}
-            {leftPanelMode === 'files' ? t('chat.layout.backToSessions') : t('chat.layout.openFiles')}
-          </button>
-        </div>}
         {isDragOver && dragTargetZone === 'message' && (
           <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none rounded-[inherit]">
             <div className="w-full h-full mx-4 my-4 rounded-[28px] border-2 border-dashed border-accent/50 bg-accent/5 backdrop-blur-[2px] flex flex-col items-center justify-center gap-4 animate-fade-in">
@@ -966,7 +981,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         )}
         <div className="flex-1 min-h-0 min-w-0 h-full flex flex-col overflow-hidden relative bg-transparent">
           {activeSessionId && session && !isEmpty && (
-            <div className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-5 pr-24 text-[13px]">
+            <div className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-5 text-[13px]">
               <button
                 type="button"
                 onClick={() => { if (workspaceMode === 'cowork') onOpenProjects?.() }}
@@ -1048,7 +1063,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                     </div>
                   </div>
                 )}
-                <MessageList sessionId={activeSessionId!} onEdit={isReadOnlySession || isStreaming ? undefined : handleEditMessage} onDelete={isReadOnlySession || isStreaming ? undefined : handleDeleteMessage} />
+                <MessageList sessionId={activeSessionId!} onEdit={isReadOnlySession || isStreaming ? undefined : handleEditMessage} onDelete={isReadOnlySession || isStreaming ? undefined : handleDeleteMessage} canRestorePrompt={!isReadOnlySession && !isStreaming} />
                 {error && (
                   <div className="absolute top-6 left-4 right-4 z-20 flex items-center gap-4 p-4 rounded-lg bg-surface text-red-500 text-[13px] font-semibold border border-red-500/20 shadow-lg">
                     <span>{error}</span>

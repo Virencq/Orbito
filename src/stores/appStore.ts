@@ -104,11 +104,11 @@ interface AppState {
   deleteMessagesFrom: (sessionId: string, messageId: string) => void
   setActiveSession: (id: string | null) => void
   updateSessionTitle: (id: string, title: string) => void
-  setSessionPiId: (id: string, piId: string) => void
+  setSessionPiId: (id: string, piId: string | undefined) => void
   clearSessions: () => void
 
   // Actions - Messages
-  addMessage: (sessionId: string, message: KiloMessage) => void
+  addMessage: (sessionId: string, message: KiloMessage) => Promise<boolean>
 
   // Actions - Streaming
   startStreaming: (sessionId: string, messageID: string, edit?: { originalId: string; replacement: KiloMessage }) => void
@@ -443,7 +443,7 @@ export const useAppStore = create<AppState>()(
               : session,
           ),
         }))
-        db.updateSession(id, { pi_id: piId }).catch(console.warn)
+        db.updateSession(id, { pi_id: piId ?? null }).catch(console.warn)
       },
 
       clearSessions: () => {
@@ -484,13 +484,16 @@ export const useAppStore = create<AppState>()(
             [sessionId]: [...(state.sessionMessages[sessionId] || []), message],
           },
         }))
-        db.saveMessage(
+        return db.saveMessage(
           message.info.id,
           sessionId,
           message.info.role,
           message.parts,
           message.info as unknown as Record<string, unknown>,
-        ).catch(console.warn)
+        ).then(() => true, (error) => {
+          console.warn('[appStore] prompt save failed:', error)
+          return false
+        })
       },
 
       startStreaming: (sessionId, messageID, edit) => {

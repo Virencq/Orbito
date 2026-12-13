@@ -180,6 +180,24 @@ export async function saveMessage(
   )
 }
 
+// Repair only an assistant-first conversation, using a user-confirmed prompt.
+export async function restoreInitialPrompt(sessionId: string, text: string): Promise<KiloMessage> {
+  const d = await getDatabase()
+  const first = (await d.select<MessageRow[]>('SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1', [sessionId]))[0]
+  if (!first || first.role !== 'assistant' || !text.trim()) throw new Error('This conversation is not missing its initial prompt.')
+  const id = sessionId + ':restored-initial-prompt'
+  const created = first.created_at - 1
+  const message: KiloMessage = {
+    info: { id, sessionID: sessionId, role: 'user', time: { created } },
+    parts: [{ id: id + '-text', type: 'text', text: text.trim(), sessionID: sessionId, messageID: id }],
+  }
+  await d.execute(
+    'INSERT INTO messages (id, session_id, role, parts, info, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [id, sessionId, 'user', JSON.stringify(message.parts), JSON.stringify(message.info), created],
+  )
+  return message
+}
+
 export async function deleteMessage(id: string): Promise<void> {
   const d = await getDatabase()
   await d.execute('DELETE FROM messages WHERE id = ?', [id])
