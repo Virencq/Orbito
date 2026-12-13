@@ -367,13 +367,14 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
 function projectDelegation(mode: 'automatic' | 'swarm') {
   return [
     mode === 'swarm'
-      ? 'PROJECT DELEGATION: Use native JCode workers for substantive project work unless the user forbids it. Report unavailable delegation or failed assignments.'
-      : 'PROJECT DELEGATION: Delegate when requested or when independent work benefits from parallel execution. Keep simple questions single-agent.',
+      ? 'PROJECT DELEGATION: For substantive project work, first attempt native JCode worker delegation unless the user forbids it. Report unavailable delegation or failed assignments.'
+      : 'PROJECT DELEGATION: Automatic mode. For substantive project goals with independent work lanes (including business operations, audits, research and coding), actively use native JCode workers. Do not wait for the user to request delegation. Keep trivial questions and genuinely indivisible tasks single-agent.',
     'For workspace discovery, list or search directories first. Read only individual files. If access is denied, do not retry the same operation or elevate permissions. Continue with accessible files and report the skipped path and any resulting gaps.',
     'When delegating, use only exposed swarm actions and permissions. As root, check the current swarm roster once if supported. Reassign suitable idle workers in this project before spawning. Never infer availability from history or use unrelated sessions.',
-    'Give each worker a distinct named task with a concrete deliverable. For reviews, split evidence by scope (e.g. URL metadata table and content gap list). Preserve read-only constraints. Do not publish or edit without authorization.',
-    'For uncovered tasks dispatch workers immediately using one spawn call per worker. Follow the runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself.',
-    'Use one swarm await_members request per batch of actual active worker IDs when supported, not repeated status polling. Integrate results and verify conflicts.',
+    'Plan briefly; inspect only enough to identify independent lanes, then dispatch workers immediately before reading their assigned files yourself. Give each worker a distinct named task with a concrete deliverable. For reviews, split evidence by scope. Preserve read-only constraints. Do not publish or edit without authorization.',
+    'For uncovered tasks dispatch workers immediately using one spawn call per worker. Example: {"action":"spawn","label":"Finance review","tasks":["Reconcile statements","Report discrepancies"],"prompt":"Read only; cite evidence."}. Follow the exposed runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself; do not duplicate their investigations.',
+    'If a spawn fails due to a schema error, retry once with corrected arguments (tasks is optional if the runtime allows). If delegation is unavailable, report the exact reason and continue authorized work yourself. Use one swarm await_members request per batch of actual active worker IDs when supported, mode all, not repeated status polling. Integrate results and verify conflicts.',
+    'For an assigned project objective, execute authorized actionable steps, verify deliverables and continue within the current turn while independent work remains. Do not stop at a menu of routine next steps. Ask only for material ambiguity, missing access, permission or an owner decision. Never expand scope, grant permissions, or make external commitments without authorization. For open-ended management goals, complete a bounded useful work cycle and report outstanding work.',
   ].join(' ')
 }
 
