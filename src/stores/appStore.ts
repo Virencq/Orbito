@@ -12,7 +12,7 @@ import {
   type KokoroSpeakerId,
 } from '../config/kokoroVoices'
 
-export type TextSize = 'compact' | 'small' | 'default' | 'large' | 'largest'
+import type { TextSize, TextOverrides } from '../config/typography'
 
 // Coalesce rapid persist writes (notably streaming token updates) into one
 // localStorage write every 500 ms. SQLite remains authoritative for messages.
@@ -67,6 +67,8 @@ interface AppState {
 
   // UI
   textSize: TextSize
+  textOverrides: TextOverrides
+  setTextLevel: (key: keyof TextOverrides, value: number) => void
   setTextSize: (size: TextSize) => void
   theme: 'light' | 'dark'
   colorScheme: string
@@ -181,7 +183,11 @@ export const useAppStore = create<AppState>()(
       customProviders: [],
 
       textSize: 'default',
-      setTextSize: (textSize) => set({ textSize }),
+      textOverrides: {},
+      setTextLevel: (key, value) => set(state => ({
+        textOverrides: { ...state.textOverrides, [key]: value },
+      })),
+      setTextSize: (textSize) => set({ textSize, textOverrides: {} }),
       theme: 'light',
       colorScheme: DEFAULT_COLOR_SCHEME,
       locale: i18n.language?.startsWith('zh') ? 'zh' : 'en',
@@ -713,6 +719,7 @@ export const useAppStore = create<AppState>()(
         providerConfigs: redactProviderConfigs(state.providerConfigs),
         customProviders: state.customProviders,
         textSize: state.textSize,
+        textOverrides: state.textOverrides,
         theme: state.theme,
         colorScheme: state.colorScheme,
         locale: state.locale,

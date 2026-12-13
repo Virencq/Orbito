@@ -598,12 +598,11 @@ textarea::placeholder { color: #817b73; opacity: 1; }
 /* ── Professional UI polish: typography, density, contrast and surfaces ── */
 :root {
   /* Scale text independently of rem-based spacing, panels and icons. */
-  --type-step: 0px;
-  --type-caption: calc(11px + var(--type-step));
-  --type-label: calc(12px + var(--type-step));
-  --type-control: calc(13px + var(--type-step));
-  --type-body: calc(16px + var(--type-step));
-  --type-title: calc(22px + var(--type-step));
+  --type-caption: 11px;
+  --type-label: 12px;
+  --type-control: 13px;
+  --type-body: 16px;
+  --type-title: 22px;
   --ui-control-height: 34px;
   --ui-radius: 8px;
   --ui-space-1: 4px;
@@ -1002,10 +1001,6 @@ button {
 
 
 /* Bridge legacy pixel utilities to the same five roles as new components. */
-:root[data-text-size="small"] { --type-step: -1px; }
-:root[data-text-size="compact"] { --type-step: -2px; }
-:root[data-text-size="large"] { --type-step: 1px; }
-:root[data-text-size="largest"] { --type-step: 2px; }
 .text-xs, .text-\[8px\], .text-\[9px\], .text-\[10px\], .text-\[11px\] {
   font-size: var(--type-caption);
 }

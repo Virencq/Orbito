@@ -1,3 +1,4 @@
+import { applyTypography } from './config/typography'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { ToolPart } from './types'
@@ -291,10 +292,16 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
 }
 
 function App() {
-  const textSize = useAppStore(s => s.textSize)
+  // Apply typography without re-rendering the workspace on each slider step.
   useLayoutEffect(() => {
-    document.documentElement.dataset.textSize = textSize
-  }, [textSize])
+    const root = document.documentElement
+    applyTypography(root, useAppStore.getState())
+    return useAppStore.subscribe((next, previous) => {
+      if (next.textSize !== previous.textSize || next.textOverrides !== previous.textOverrides) {
+        applyTypography(root, next)
+      }
+    })
+  }, [])
   const theme = useAppStore((s) => s.theme)
   const colorScheme = useAppStore((s) => s.colorScheme)
   const createSession = useAppStore((s) => s.createSession)
