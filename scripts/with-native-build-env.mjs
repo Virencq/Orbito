@@ -371,6 +371,11 @@ try {
     process.platform === "win32"
       ? windowsNativeEnvironment()
       : { ...process.env };
+  // Prevent native compilation from exhausting Windows RAM/commit on
+  // smaller development machines. Explicit user overrides remain respected.
+  if (process.platform === "win32" && !environment.CARGO_BUILD_JOBS) {
+    environment.CARGO_BUILD_JOBS = "2";
+  }
   const resolved = resolveCommand(command, commandArguments);
   const child = spawn(resolved.executable, resolved.args, {
     cwd: repositoryRoot,
