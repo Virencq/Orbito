@@ -194,6 +194,14 @@ describe('transparent JCode requests', () => {
     expect(calls[0][1].prompt).toContain('bg action="list" status_filter="running" session_only=true')
     expect(calls[0][1].prompt).toContain('Never retry a missing ID')
     expect(calls[0][1].prompt).toContain('exact task_id')
+    expect(calls[0][1].prompt).toContain('one task_id per cancel call')
+    expect(calls[0][1].prompt).toContain('JSON numbers (100)')
+    invokeMock.mockClear()
+    await prompt('native-test', 'I have duplicate projects under projects', { directInput: true })
+    const request = invokeMock.mock.calls.find(([name]) => name === 'jcode_prompt')?.[1]
+    expect(request.prompt).toContain('Projects → Merge duplicates')
+    expect(request.prompt).toContain('one task_id per cancel call')
+    expect(request.prompt).toContain('I have duplicate projects under projects')
   })
 })
 

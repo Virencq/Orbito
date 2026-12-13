@@ -17,6 +17,19 @@ function formatOutput(output: unknown): string {
   try { return JSON.stringify(output, null, 2) } catch { return String(output) }
 }
 
+function toolErrorHint(output: string) {
+  if (/Multiple matching running tasks found/i.test(output))
+    return 'Several tasks matched. JCode needs the exact ID of the intended task.'
+  if (/action .cancel. accepts only one task_id/i.test(output))
+    return 'JCode rejected the batch cancellation. Each running task needs a separate cancel request.'
+  if (/Task \S+ not found or already completed/i.test(output))
+    return 'This task may have finished or become unavailable. Its outcome is unconfirmed.'
+  if (/invalid type: string .*expected usize/i.test(output))
+    return 'The tool expected a non-negative integer and received text instead.'
+  if (/task_id is required for wait action|Task not found: await-session_/i.test(output))
+    return 'JCode could not match this wait to a background task. Worker completion is unconfirmed.'
+}
+
 export function ToolPartView({ part, occurrences = 1 }: ToolPartViewProps) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
@@ -24,6 +37,7 @@ export function ToolPartView({ part, occurrences = 1 }: ToolPartViewProps) {
   const state = part.state as Record<string, unknown> || {}
   const output = formatOutput(state?.output || state?.error)
   const isError = !!state?.error || state?.status === 'error'
+  const hint = expanded && isError ? toolErrorHint(output) : undefined
   const deniedRead = isError && /\bread(?:ing)?\b/i.test(toolName) &&
     /access (?:is )?denied|permission denied|os error 5\b|EACCES/i.test(output)
   const target = deniedRead ? part.targetPath ?? readTarget(part.args) : undefined
@@ -87,11 +101,7 @@ export function ToolPartView({ part, occurrences = 1 }: ToolPartViewProps) {
                     <p>Check whether the target is a folder or a file your Windows account can read.</p>
                   </div>
                 )}
-                {isError && /task_id is required for wait action|Task not found: await-session_/i.test(output) && (
-                  <p className="mb-2 text-xs text-text-secondary">
-                    JCode could not match this wait to a background task. Worker completion is unconfirmed.
-                  </p>
-                )}
+                {hint && <p className="mb-2 text-xs text-text-secondary">{hint}</p>}
                 <pre className={`font-mono text-[11px] leading-relaxed whitespace-pre-wrap max-h-[200px] overflow-y-auto rounded-lg p-2.5 ${
                   isError ? 'bg-red-500/5 text-red-500/90' : 'bg-surface text-text-secondary border border-border-light/40'
                 }`}>

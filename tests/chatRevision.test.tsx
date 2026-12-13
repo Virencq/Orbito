@@ -94,3 +94,20 @@ it('opens only the six failed calls and restores the full activity on request', 
   fireEvent.click(screen.getByText('Activity'))
   expect(screen.queryByText('Failed read')).toBeNull()
 })
+
+it.each([
+  ['Multiple matching running tasks found; pass task_id, task_ids, or latest=true.', /Several tasks matched/],
+  ["action 'cancel' accepts only one task_id; got 2 task_ids", /rejected the batch cancellation/],
+  ['Task 936683aait not found or already completed.', /outcome is unconfirmed/],
+  ['invalid type: string "100", expected usize', /non-negative integer/],
+] as const)('explains tool failure and preserves original output for %s', (message, hint) => {
+  const error = 'Error: ' + message
+  render(<StackBlock isStreaming={false} parts={[{
+    id: 'call', sessionID: 'project', messageID: 'reply', type: 'tool', tool: 'bg',
+    callID: 'call', state: { status: 'error', error },
+  }]} />)
+  fireEvent.click(screen.getByText('1 error'))
+  fireEvent.click(screen.getByText('bg'))
+  expect(screen.getByText(hint)).toBeVisible()
+  expect(screen.getByText(error)).toBeVisible()
+})

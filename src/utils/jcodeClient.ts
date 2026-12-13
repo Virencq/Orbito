@@ -373,8 +373,21 @@ function projectDelegation(mode: 'automatic' | 'swarm') {
     'When delegating, use only exposed swarm actions and permissions. As root, check the current swarm roster once if supported. Reassign suitable idle workers in this project before spawning. Never infer availability from history or use unrelated sessions.',
     'Give each worker a distinct named task with a concrete deliverable. For reviews, split evidence by scope (e.g. URL metadata table and content gap list). Preserve read-only constraints. Do not publish or edit without authorization.',
     'For uncovered tasks dispatch workers immediately using one spawn call per worker. Follow the runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself.',
-    'Use one swarm await_members request per batch of actual active worker IDs when supported, not repeated status polling. For a background wait use bg action="list" status_filter="running" session_only=true and the exact task_id returned for that wait. Never retry a missing ID or guess one. Integrate results and verify conflicts.',
+    'Use one swarm await_members request per batch of actual active worker IDs when supported, not repeated status polling. Integrate results and verify conflicts.',
   ].join(' ')
+}
+
+const taskGuidance = [
+  'For background operations use bg action="list" status_filter="running" session_only=true to identify the intended live task. Use its exact task_id for wait or cancel. Keep worker IDs separate.',
+  'If multiple tasks match, resolve by purpose or ask. Never guess or default to latest. Cancel only when needed, one task_id per cancel call, never task_ids. Recheck remaining targets before cancelling.',
+  'Never retry a missing ID or assume success. Check available results once and report any unconfirmed outcome. Supply integer arguments as JSON numbers (100), never strings ("100").',
+].join(' ')
+
+// New chats can bypass project context. Distinguish app records from folders
+// without changing the direct prompt for unrelated requests.
+function duplicateProjectContext(text: string) {
+  if (!/\b(?:duplicate[ds]?|merge|deduplicate)\b.{0,60}\bprojects?\b|\bprojects?\b.{0,60}\b(?:duplicate[ds]?|merge|deduplicate)\b/i.test(text)) return ''
+  return 'For duplicate project cards in Orbito, direct the user to Projects → Merge duplicates to review the originals and merge selected imports. Do not search or modify filesystem folders or MCP servers for app records. If the target is unclear, clarify before using tools.'
 }
 
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<{ text: string; error?: string }> {
@@ -395,12 +408,15 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
     return { text: '', error: `Global instructions could not be loaded: ${message}. Check your .jcode/AGENTS.md file and retry.` }
   }
 
+  const projectContext = duplicateProjectContext(text)
   const promptSections = [
     options.directInput ? '' : 'ORBITO COMMUNICATION STYLE — Keep user-facing responses concise and outcome-oriented. Do not narrate private reasoning, repeat plans, or announce every tool operation. Execute straightforward tasks directly. Use brief progress updates only at meaningful milestones, when a decision is needed, or when blocked. Keep tool activity visible through the activity UI. On completion, summarize results, changed files, verification performed, and unresolved issues. Explain errors clearly; never claim unverified success.',
     globalInstructions
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
     options.systemPrompt?.trim() || '',
+    projectContext,
+    !options.directInput || options.executionMode || projectContext ? taskGuidance : '',
     options.executionMode ? projectDelegation(options.executionMode) : '',
     text,
   ].filter(Boolean)
