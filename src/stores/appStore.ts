@@ -262,11 +262,14 @@ export const useAppStore = create<AppState>()(
             if (!messageLoadsInFlight.has(sessionId)) return
             const currentMessages = get().sessionMessages[sessionId]
             if (currentMessages !== initialMessages && !currentMessages) return
-            // Preserve appends made during the read, even if SQLite already saw them.
+            // Preserve all local messages, including prompts already in memory when
+            // the read began but not yet committed to SQLite. A stale snapshot must
+            // never remove the first prompt of a new conversation.
             if (initialMessages?.some((message, index) => currentMessages?.[index] !== message)) return
-            const appended = currentMessages === initialMessages ? [] : currentMessages ?? []
-            const ids = new Set(appended.map((message) => message.info.id))
-            const merged = [...messages.filter((message) => !ids.has(message.info.id)), ...appended]
+            const local = currentMessages ?? []
+            const byId = new Map(messages.map((message) => [message.info.id, message]))
+            for (const message of local) byId.set(message.info.id, message)
+            const merged = [...byId.values()].sort((a, b) => a.info.time.created - b.info.time.created)
             transientSet((state) => ({
               sessionMessages: { ...state.sessionMessages, [sessionId]: merged },
             }))

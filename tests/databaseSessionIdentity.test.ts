@@ -30,6 +30,25 @@ describe('database session identity', () => {
     expect(execute).toHaveBeenCalledWith('ALTER TABLE sessions ADD COLUMN pi_id TEXT')
   })
 
+  it('waits for a new session insert before saving its first prompt or title', async () => {
+    const database = await import('../src/utils/database')
+    await database.initDatabase()
+    let release!: () => void
+    execute.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve }))
+    const creation = database.createSession('new-first-prompt', 'New Chat')
+    const save = database.saveMessage('prompt', 'new-first-prompt', 'user', [], { time: { created: 123 } })
+    const title = database.updateSession('new-first-prompt', { title: 'First prompt' })
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1))
+    expect(execute.mock.calls[0][0]).toContain('INSERT INTO sessions')
+    release()
+    await Promise.all([creation, save, title])
+    expect(execute).toHaveBeenCalledTimes(3)
+    expect(execute).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO messages'),
+      ['prompt', 'new-first-prompt', 'user', '[]', JSON.stringify({ time: { created: 123 } }), 123])
+    expect(execute).toHaveBeenCalledWith(expect.stringContaining('UPDATE sessions'),
+      ['First prompt', expect.any(Number), 'new-first-prompt'])
+  })
+
   it('persists and updates the backend pi session id', async () => {
     const database = await import('../src/utils/database')
 

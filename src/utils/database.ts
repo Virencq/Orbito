@@ -4,6 +4,10 @@ import type { KiloMessage, MessagePart } from '../types'
 let db: Database | null = null
 let dbInitPromise: Promise<Database> | null = null
 
+// The UI creates sessions optimistically. Keep their initial SQLite insert
+// ahead of message writes and metadata updates without delaying model output.
+const pendingSessionCreates = new Map<string, Promise<void>>()
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS run_history (id INTEGER PRIMARY KEY,task TEXT,project TEXT,agent TEXT,at INTEGER,status TEXT,elapsed INTEGER,tools INTEGER,tokens INTEGER,content TEXT);
 CREATE INDEX IF NOT EXISTS history_project ON run_history(project,at);
@@ -93,18 +97,28 @@ export async function createSession(
   model = '',
   piId?: string,
 ): Promise<void> {
-  const d = await getDatabase()
-  const now = Date.now()
-  await d.execute(
-    'INSERT INTO sessions (id, title, model, pi_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-    [id, title, model, piId || null, now, now]
-  )
+  const pending = (async () => {
+    const d = await getDatabase()
+    const now = Date.now()
+    await d.execute(
+      'INSERT INTO sessions (id, title, model, pi_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [id, title, model, piId || null, now, now]
+    )
+  })()
+  pendingSessionCreates.set(id, pending)
+  try {
+    await pending
+  } finally {
+    if (pendingSessionCreates.get(id) === pending) pendingSessionCreates.delete(id)
+  }
 }
 
 export async function updateSession(
   id: string,
   updates: Partial<Pick<SessionRow, 'title' | 'model' | 'pi_id'>>,
 ): Promise<void> {
+  const pending = pendingSessionCreates.get(id)
+  if (pending) await pending
   const d = await getDatabase()
   const sets: string[] = []
   const params: any[] = []
@@ -117,6 +131,8 @@ export async function updateSession(
 }
 
 export async function deleteSession(id: string): Promise<void> {
+  const pending = pendingSessionCreates.get(id)
+  if (pending) await pending
   const d = await getDatabase()
   await d.execute('DELETE FROM messages WHERE session_id = ?', [id])
   await d.execute('DELETE FROM sessions WHERE id = ?', [id])
@@ -134,6 +150,8 @@ export interface MessageRow {
 }
 
 export async function getMessages(sessionId: string): Promise<KiloMessage[]> {
+  const pending = pendingSessionCreates.get(sessionId)
+  if (pending) await pending
   const d = await getDatabase()
   const rows = await d.select<MessageRow[]>(
     'SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC',
@@ -152,8 +170,10 @@ export async function saveMessage(
   parts: MessagePart[],
   info: Record<string, any> = {}
 ): Promise<void> {
+  const pending = pendingSessionCreates.get(sessionId)
+  if (pending) await pending
   const d = await getDatabase()
-  const now = Date.now()
+  const now = typeof info.time?.created === 'number' ? info.time.created : Date.now()
   await d.execute(
     'INSERT INTO messages (id, session_id, role, parts, info, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET parts = excluded.parts, info = excluded.info',
     [id, sessionId, role, JSON.stringify(parts), JSON.stringify(info), now]

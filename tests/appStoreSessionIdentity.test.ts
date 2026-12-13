@@ -315,6 +315,23 @@ describe('history races and transient updates', () => {
     expect(useAppStore.getState().sessionMessages[id].map((item) => item.info.id)).toEqual(['old', 'sent'])
   })
 
+  it('preserves the first local prompt when a database snapshot has not saved it yet', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const id = 'first-prompt-history-race'
+    const prompt = {
+      info: { id: 'first', sessionID: id, role: 'user' as const, time: { created: 1 } },
+      parts: [],
+    }
+    const reply = {
+      info: { id: 'reply', sessionID: id, role: 'assistant' as const, time: { created: 2 } },
+      parts: [],
+    }
+    useAppStore.setState((state) => ({ sessionMessages: { ...state.sessionMessages, [id]: [prompt, reply] } }))
+    getMessages.mockResolvedValueOnce([reply] as never[])
+    await useAppStore.getState().loadMessages(id)
+    expect(useAppStore.getState().sessionMessages[id]).toEqual([prompt, reply])
+  })
+
   it('does not repopulate a deleted conversation after a delayed read', async () => {
     const { useAppStore } = await import('../src/stores/appStore')
     const id = 'deleted-during-read'
