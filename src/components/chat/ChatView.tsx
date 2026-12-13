@@ -1,3 +1,4 @@
+import { readTarget } from '../../utils/toolPath'
 import { projectContext, protect } from "../../utils/projectOperations"
 import { workerPart } from '../../utils/swarmRoster'
 import { useState, useCallback, useRef, useEffect } from 'react'
@@ -213,14 +214,14 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           } as any)
         }
       },
-      onToolCall: (id, name, args, status) => {
+      onToolCall: (id, name, args, status, targetPath) => {
         flushPendingText(sid)
         console.log('[Orbito] Tool call:', name, id)
         usePetStore.getState().onWorking()
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
         useAppStore.getState().updateStreamingPart(sid, id, {
-          id, type: 'tool', name, args, callID: id,
+          id, type: 'tool', name, args, targetPath, callID: id,
           tool: name, state: { status: status === 'pending' ? 'pending' : 'running' },
           sessionID: sid, messageID: sm.messageID,
         } as any)
@@ -230,7 +231,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
         const previous = sm.parts.find((part) => part.type === 'tool' && part.id === id)
-        const update = result as { status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: { output?: string; error?: unknown } | unknown; rawInput?: unknown; title?: string }
+        const update = result as { locations?: unknown; status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: { output?: string; error?: unknown } | unknown; rawInput?: unknown; title?: string }
         const progress = Array.isArray(update?.content)
           ? update.content.map((item) => item?.content?.text || item?.text || '').filter(Boolean).join('\n')
           : undefined
@@ -249,6 +250,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           ...(previous?.type === 'tool' ? previous : {}),
           id, type: 'tool', name: update.title || (previous?.type === 'tool' ? previous.name : name),
           tool: previous?.type === 'tool' && previous.tool !== 'tool' ? previous.tool : update.title || name, callID: id,
+          targetPath: readTarget(update.rawInput, update.locations) ??
+            (previous?.type === 'tool' ? previous.targetPath ?? readTarget(previous.args) : undefined),
           args: update.rawInput ?? (previous?.type === 'tool' ? previous.args : undefined),
           state, result: progress || (previous?.type === 'tool' ? previous.result : undefined),
           sessionID: sid, messageID: sm.messageID,

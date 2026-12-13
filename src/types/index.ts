@@ -36,6 +36,7 @@ export interface ToolPart {
   name?: string
   state: ToolState
   args?: unknown
+  targetPath?: string
   result?: unknown
   time?: { created?: number; completed?: number }
 }

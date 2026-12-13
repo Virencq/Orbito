@@ -32,7 +32,7 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
 
   const toolParts = parts.filter((p): p is ToolPart => p.type === 'tool')
   const hasRunningTool = toolParts.some(p => (p.state as any)?.status === 'running')
-  const hasFailedTool = toolParts.some(p => (p.state as any)?.error)
+  const failedCount = toolParts.filter(p => p.state.status === 'error').length
   const toolCount = toolParts.length
 
   useEffect(() => {
@@ -123,9 +123,9 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
               <Activity size={10} />running
             </span>
           )}
-          {hasFailedTool && (
+          {failedCount > 0 && (
             <span className="flex items-center gap-1 text-[10px] font-bold text-red-500">
-              <AlertCircle size={10} />failed
+              <AlertCircle size={10} />{failedCount} of {toolCount} failed
             </span>
           )}
         </div>

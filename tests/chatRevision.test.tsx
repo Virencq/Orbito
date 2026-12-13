@@ -59,3 +59,19 @@ it('groups duplicate wait errors while retaining their raw copyable output', () 
   expect(screen.getByText('Error: Task not found: await-session_example')).toBeVisible()
   expect(screen.queryByText(/chat.parts.error/)).toBeNull()
 })
+
+it('shows the denied file, keeps other inputs private and counts only the failed operation', () => {
+  const targetPath = 'E:\\Cowork\\report.md'
+  const read: ToolPart = {
+    id: 'read', sessionID: 'project', messageID: 'reply', type: 'tool', tool: 'Reading file',
+    callID: 'read', targetPath, args: { token: 'private-value' },
+    state: {status:'error', error:'Error: Access is denied. (os error 5)'},
+  }
+  const search: ToolPart = {...read, id:'search', tool:'Searching workspace', state:{status:'completed',output:'OK'}}
+  render(<StackBlock isStreaming={false} parts={[read, search]} />)
+  expect(screen.getByText('1 of 2 failed')).toBeVisible()
+  fireEvent.click(screen.getByText('Activity'))
+  fireEvent.click(screen.getByText('Reading file'))
+  expect(screen.getByText(targetPath)).toBeVisible()
+  expect(screen.queryByText(/private-value/)).toBeNull()
+})

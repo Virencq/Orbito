@@ -1,3 +1,4 @@
+import { readTarget } from './toolPath'
 import { forgetRoster } from './swarmRoster'
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -64,7 +65,7 @@ export interface JCodePromptOptions {
 export interface StreamHandlers {
   onText?: (partId: string, delta: string) => void;
   onThinking?: (delta: string) => void;
-  onToolCall?: (id: string, name: string, args: unknown, status?: string) => void;
+  onToolCall?: (id: string, name: string, args: unknown, status?: string, targetPath?: string) => void;
   onToolResult?: (id: string, name: string, result: unknown) => void;
   onToolApproval?: (request: any) => void;
   onMcpToolRequest?: (request: any) => void;
@@ -135,7 +136,9 @@ function extractUpdate(event: any, handlers: StreamHandlers) {
       const id = update.toolCallId || update.id || 'tool-' + Date.now();
       const name = update.title || update.name || update.toolName || 'tool';
       const args = update.rawInput || update.arguments || update.args || {};
-      if (typeof update.status === 'string') handlers.onToolCall?.(id, name, args, update.status);
+      const path = readTarget(args, update.locations)
+      if (path) handlers.onToolCall?.(id, name, args, update.status, path)
+      else if (typeof update.status === 'string') handlers.onToolCall?.(id, name, args, update.status);
       else handlers.onToolCall?.(id, name, args);
     } else if (kind === 'tool_call_update') {
       const id = update.toolCallId || update.id || 'tool';
@@ -366,6 +369,7 @@ function projectDelegation(mode: 'automatic' | 'swarm') {
     mode === 'swarm'
       ? 'PROJECT DELEGATION: Use native JCode workers for substantive project work unless the user forbids it. Report unavailable delegation or failed assignments.'
       : 'PROJECT DELEGATION: Delegate when requested or when independent work benefits from parallel execution. Keep simple questions single-agent.',
+    'For workspace discovery, list or search directories first. Read only individual files. If access is denied, do not retry the same operation or elevate permissions. Continue with accessible files and report the skipped path and any resulting gaps.',
     'When delegating, use only exposed swarm actions and permissions. As root, check the current swarm roster once if supported. Reassign suitable idle workers in this project before spawning. Never infer availability from history or use unrelated sessions.',
     'Give each worker a distinct named task with a concrete deliverable. For reviews, split evidence by scope (e.g. URL metadata table and content gap list). Preserve read-only constraints. Do not publish or edit without authorization.',
     'For uncovered tasks dispatch workers immediately using one spawn call per worker. Follow the runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself.',

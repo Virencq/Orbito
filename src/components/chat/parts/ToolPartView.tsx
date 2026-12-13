@@ -1,3 +1,4 @@
+import { readTarget } from '../../../utils/toolPath'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, CheckCircle2, XCircle } from 'lucide-react'
@@ -23,6 +24,9 @@ export function ToolPartView({ part, occurrences = 1 }: ToolPartViewProps) {
   const state = part.state as Record<string, unknown> || {}
   const output = formatOutput(state?.output || state?.error)
   const isError = !!state?.error || state?.status === 'error'
+  const deniedRead = isError && /\bread(?:ing)?\b/i.test(toolName) &&
+    /access (?:is )?denied|permission denied|os error 5\b|EACCES/i.test(output)
+  const target = deniedRead ? part.targetPath ?? readTarget(part.args) : undefined
   const isRunning = state?.status === 'running'
   const isPending = state?.status === 'pending'
 
@@ -75,8 +79,14 @@ export function ToolPartView({ part, occurrences = 1 }: ToolPartViewProps) {
                   <span className={`text-[9px] font-semibold uppercase tracking-wide ${isError ? 'text-red-500' : 'text-text-tertiary'}`}>
                     {isError ? t('chat.parts.error', 'Error') : t('chat.parts.result', 'Result')}
                   </span>
-                  <CopyButton text={output} />
+                  <CopyButton text={target ? target + '\n' + output : output} />
                 </div>
+                {deniedRead && (
+                  <div className="mb-2 text-xs text-text-secondary">
+                    <p className="break-all select-text">{target || 'JCode did not report the file path.'}</p>
+                    <p>Check whether the target is a folder or a file your Windows account can read.</p>
+                  </div>
+                )}
                 {isError && /task_id is required for wait action|Task not found: await-session_/i.test(output) && (
                   <p className="mb-2 text-xs text-text-secondary">
                     JCode could not match this wait to a background task. Worker completion is unconfirmed.
