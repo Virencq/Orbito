@@ -97,14 +97,15 @@ export default function Operations({
     if (tab === 'History')
       void getDatabase()
         .then(async (db) => {
+          const ids=JSON.stringify([id,...(workspace.projects.find(p=>p.id===id)?.mergedIds??[])])
           const rows = await db.select<Run[]>(
-            "SELECT * FROM run_history WHERE (?='' OR project=?) ORDER BY id DESC LIMIT 100",
-            [id, id],
+            "SELECT * FROM run_history WHERE (?='' OR project IN (SELECT value FROM json_each(?))) ORDER BY id DESC LIMIT 100",
+            [id, ids],
           )
           const snapshots = id
             ? await db.select<Checkpoint[]>(
-                'SELECT * FROM checkpoints WHERE project=? AND root=? ORDER BY id DESC LIMIT 40',
-                [id, project?.path ?? ''],
+                'SELECT * FROM checkpoints WHERE project IN (SELECT value FROM json_each(?)) AND root=? ORDER BY id DESC LIMIT 40',
+                [ids, project?.path ?? ''],
               )
             : []
           if (!stale) {

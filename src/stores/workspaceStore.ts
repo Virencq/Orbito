@@ -9,6 +9,7 @@ export interface CoworkProject {
   path?: string
   sessionId?: string
   sessionIds?: string[]
+  mergedIds?: string[]
   instructions?: string
   /** automatic lets JCode decide; swarm forces its built-in swarm mode. */
   swarmMode?: ProjectSwarmMode
@@ -29,6 +30,7 @@ export interface CodeProject {
 }
 
 export interface CoworkArtifact {
+  projectId?: string
   id: string
   name: string
   type?: string

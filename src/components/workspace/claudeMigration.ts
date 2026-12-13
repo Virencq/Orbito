@@ -1,3 +1,4 @@
+import { planProjects, combineProjects } from '../../utils/projectMerge'
 import { invoke } from '@tauri-apps/api/core'
 import { useAppStore } from '../../stores'
 import { useWorkspaceStore, type CoworkProject } from '../../stores/workspaceStore'
@@ -63,11 +64,7 @@ function messageText(raw: any): string {
   if (!Array.isArray(content)) return ''
   return content
     .map((p) =>
-      typeof p === 'string'
-        ? p
-        : (!p?.type || p.type === 'text') && typeof p?.text === 'string'
-          ? p.text
-          : '',
+      typeof p === 'string' ? p : (!p?.type || p.type === 'text') && typeof p?.text === 'string' ? p.text : '',
     )
     .filter(Boolean)
     .join('\n')
@@ -93,9 +90,7 @@ export async function importChats(chats: any[]) {
     const start = timestamp(chat.created_at ?? chat.createdAt) || timestamp(rows[0]?.created_at) || Date.now()
     const parsed = rows.flatMap((raw, index) => {
       if (!raw) return []
-      const sender = String(
-        raw.sender || raw.role || raw.message?.role || raw.author?.role || '',
-      ).toLowerCase()
+      const sender = String(raw.sender || raw.role || raw.message?.role || raw.author?.role || '').toLowerCase()
       if (!['assistant', 'human', 'user', 'claude'].includes(sender)) return []
       const role = ['human', 'user'].includes(sender) ? 'user' : 'assistant'
       const text = messageText(raw)
@@ -123,9 +118,7 @@ export async function importChats(chats: any[]) {
     )
     added += session.rowsAffected
     const existing = new Set(
-      (await db.select<{ id: string }[]>('SELECT id FROM messages WHERE session_id = ?', [id])).map(
-        (m) => m.id,
-      ),
+      (await db.select<{ id: string }[]>('SELECT id FROM messages WHERE session_id = ?', [id])).map((m) => m.id),
     )
     const missing = parsed.filter((m) => !existing.has(m.mid) && !existing.has(m.legacy))
     for (let i = 0; i < missing.length; i += 100) {
@@ -147,11 +140,18 @@ export async function importChats(chats: any[]) {
         }
       }
     }
-    const project = chat.projectId || chat.project_id || chat.project_uuid || chat.project?.uuid
+    const project =
+      chat.projectId ||
+      chat.project_id ||
+      chat.project_uuid ||
+      chat.project?.uuid ||
+      chat.project?.id ||
+      chat.spaceId ||
+      chat.space_id
     if (project) {
-      const ids = links.get(project) || new Set<string>()
+      const ids = links.get(String(project)) || new Set<string>()
       ids.add(id)
-      links.set(project, ids)
+      links.set(String(project), ids)
     }
   }
   if (added || messages) await useAppStore.getState().loadFromDb()
@@ -162,44 +162,29 @@ export async function importLocal(data: Scan, choices: Choices) {
   const results: string[] = []
   const { added, messages, links } = await importChats(choices.conversations ? data.conversations : [])
   results.push(added + ' new chats', messages + ' new messages')
-  let projects = 0,
-    notes = 0,
+  let notes = 0,
     skills = 0,
     connectors = 0,
     failed = 0
-  for (const p of data.projects) {
-    if (!p.id) continue
-    const id = 'claude-project-' + p.id
-    const store = useWorkspaceStore.getState()
-    const old = store.projects.find((x) => x.id === id)
-    const sessions = new Set(old?.sessionIds || [])
-    for (const session of links.get(p.id) || []) sessions.add(session)
-    const sessionIds = [...sessions]
-    if (old) {
-      if (sessionIds.length !== (old.sessionIds?.length || 0)) store.updateProject(id, { sessionIds })
-    } else if (choices.projects) {
-      store.upsertProject({
-        id,
-        name: p.name || p.id,
-        path: p.path || undefined,
-        instructions: p.instructions || undefined,
-        sessionIds,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      })
-      projects++
-    }
-  }
+  const plan = applyProjects(data.projects, links, true, choices.projects)
+  results.push(plan.created + ' new projects', plan.matched + ' matched projects')
+  if (plan.skipped) results.push(plan.skipped + ' conflicting projects skipped')
   if (choices.notes)
     for (const note of data.notes) {
       const store = useWorkspaceStore.getState()
       const id = 'claude-memory-' + note.path
-      if (store.artifacts.some((a) => a.id === id)) continue
+      const projectId = note.projectId ? plan.targets.get(note.projectId) : undefined
+      const existing = store.artifacts.find((a) => a.id === id)
+      if (existing) {
+        if (projectId && !existing.projectId) store.upsertArtifact({ ...existing, projectId })
+        continue
+      }
       const project = data.projects.find((p) => p.id === note.projectId)
       store.upsertArtifact({
         id,
         name: (project?.name || 'Claude') + ' · ' + note.name,
         type: 'memory',
+        projectId,
         content: note.content,
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -223,12 +208,50 @@ export async function importLocal(data: Scan, choices: Choices) {
       }
     }
   if (skills) await useSkillStore.getState().refreshSkills()
-  results.push(
-    projects + ' projects',
-    notes + ' memory notes',
-    skills + ' skills',
-    connectors + ' disabled connectors',
-  )
+  results.push(notes + ' memory notes', skills + ' skills', connectors + ' disabled connectors')
   if (failed) results.push(failed + ' skills could not be copied')
   return results.join(', ') + '.'
+}
+
+// Desktop scans prefix IDs. ZIP and JSON exports can use the original Claude ID.
+export function projectInput(p: Partial<CoworkProject>, local: boolean): Partial<CoworkProject> {
+  const id = p.id ? String(p.id) : undefined
+  return {
+    id: local && id ? 'claude-project-' + id : id,
+    name: typeof p.name === 'string' ? p.name : undefined,
+    path: typeof p.path === 'string' ? p.path : undefined,
+    instructions: typeof p.instructions === 'string' ? p.instructions : undefined,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    swarmMode: p.swarmMode,
+  }
+}
+
+export function applyProjects(
+  incoming: Partial<CoworkProject>[],
+  links: Map<string, Set<string>>,
+  local: boolean,
+  include: boolean,
+) {
+  const current = useWorkspaceStore.getState().projects
+  const rows = incoming.map((p) => projectInput(p, local))
+  const plan = planProjects(current, include ? rows : [])
+  const targets = new Map<string, string>()
+  const sources = new Set([...incoming.map((p) => p.id).filter((v): v is string => !!v), ...links.keys()])
+  for (const source of sources) {
+    const key = local ? 'claude-project-' + source : String(source)
+    const other = local ? String(source) : 'claude-project-' + source
+    const target =
+      plan.targets.get(key) ||
+      plan.projects.find((p) => p.id === key || p.mergedIds?.includes(key))?.id ||
+      plan.projects.find((p) => p.id === other || p.mergedIds?.includes(other))?.id
+    if (!target) continue
+    targets.set(source, target)
+    const sessions = links.get(source)
+    if (!sessions?.size) continue
+    const index = plan.projects.findIndex((p) => p.id === target)
+    plan.projects[index] = combineProjects(plan.projects[index], { sessionIds: [...sessions] })
+  }
+  if (plan.projects.some((p, i) => p !== current[i])) useWorkspaceStore.setState({ projects: plan.projects })
+  return { ...plan, targets }
 }

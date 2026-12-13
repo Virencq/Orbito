@@ -1,6 +1,8 @@
+import { planProjects } from '../../utils/projectMerge'
+import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { categories, importLocal, prepare, type Choices, type Scan } from './claudeMigration'
+import { categories, importLocal, prepare, projectInput, type Choices, type Scan } from './claudeMigration'
 
 export function ClaudeLocalImport() {
   const [data, setData] = useState<Scan>()
@@ -11,6 +13,14 @@ export function ClaudeLocalImport() {
     skills: false,
     connectors: false,
   })
+  const projects = useWorkspaceStore((s) => s.projects)
+  const plan =
+    data && choices.projects
+      ? planProjects(
+          projects,
+          data.projects.map((p) => projectInput(p, true)),
+        )
+      : undefined
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const keys = Object.keys(categories) as (keyof Choices)[]
@@ -36,8 +46,7 @@ export function ClaudeLocalImport() {
       }
     } catch (error) {
       setStatus(
-        (importing ? 'Import interrupted. Some items may already be saved. ' : 'Scan failed. ') +
-          String(error),
+        (importing ? 'Import interrupted. Some items may already be saved. ' : 'Scan failed. ') + String(error),
       )
     } finally {
       setBusy(false)
@@ -47,8 +56,8 @@ export function ClaudeLocalImport() {
     <div className="rounded-xl border border-border bg-surface p-5 space-y-3 text-[13px] text-text">
       <h5 className="font-semibold">Claude Desktop 3P on this computer</h5>
       <p className="text-text-tertiary">
-        Scan local profiles without changing Claude. Review the categories before importing. Close Claude
-        first for the most recent history.
+        Scan local profiles without changing Claude. Review the categories before importing. Close Claude first for
+        the most recent history.
       </p>
       <button className={button} disabled={busy} onClick={() => void run(false)}>
         Scan this computer
@@ -73,9 +82,29 @@ export function ClaudeLocalImport() {
           ))}
           <p className="text-xs text-text-tertiary">
             Counts include existing items. Existing projects and messages are kept. Only import trusted
-            instructions and skills. Shared Claude Code skills may also appear. Configure connector endpoints
-            and sign in separately.
+            instructions and skills. Shared Claude Code skills may also appear. Configure connector endpoints and
+            sign in separately.
           </p>
+          {plan && (
+            <details className="text-xs">
+              <summary className="cursor-pointer">
+                {plan.matched} matched · {plan.created} new · {plan.skipped} conflicts skipped
+              </summary>
+              <div className="max-h-48 overflow-auto py-2">
+                {plan.preview.map(({ source, match, reason }) => (
+                  <p key={source.id} className="py-1 break-all">
+                    {source.name} →{' '}
+                    {match
+                      ? match.name + ' (' + reason + ')'
+                      : reason === 'new'
+                        ? 'New project'
+                        : 'Skipped, multiple matches or different folders'}
+                  </p>
+                ))}
+              </div>
+              <p>Use Projects → Merge duplicates to repair earlier imports.</p>
+            </details>
+          )}
           {choices.skills && <p className="break-words">{data.skills.join(', ')}</p>}
           <button
             className={button}

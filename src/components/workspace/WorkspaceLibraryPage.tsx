@@ -6,7 +6,7 @@ import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useSkillStore } from '../../stores/skillStore'
 import { useMCPStore } from '../../stores/mcpStore'
 import { useAppStore } from '../../stores'
-import { importChats } from './claudeMigration'
+import { applyProjects, importChats } from './claudeMigration'
 
 type Section = 'projects' | 'artifacts' | 'skills' | 'connectors'
 
@@ -59,7 +59,7 @@ export async function importWorkspaceFile(file: File): Promise<string> {
           const data = JSON.parse(await entry.async('text'))
           const projectName = String(data.projectName || data.spaceName || '')
           const projectId = data.projectId || data.spaceId || (projectName && 'claude-session-' + projectName)
-          if (projectName && !archiveProjects.some((p) => p.name === projectName)) archiveProjects.push({ id: projectId, name: projectName, instructions: typeof data.instructions === 'string' ? data.instructions : undefined, createdAt: toTimestamp(data.createdAt || data.created_at) || Date.now(), updatedAt: toTimestamp(data.updatedAt || data.updated_at) || Date.now() })
+          if (projectName && !archiveProjects.some((p) => p.id === projectId)) archiveProjects.push({ id: projectId, name: projectName, instructions: typeof data.instructions === 'string' ? data.instructions : undefined, createdAt: toTimestamp(data.createdAt || data.created_at) || Date.now(), updatedAt: toTimestamp(data.updatedAt || data.updated_at) || Date.now() })
           const messages = Array.isArray(data.chat_messages) ? data.chat_messages : Array.isArray(data.messages) ? data.messages : []
           if (messages.length) {
             localChats.push({ ...data, projectId, id:data.id || data.sessionId || entry.name.split('/').pop()?.replace(/\.json$/i,''), messages })
@@ -83,7 +83,6 @@ export async function importWorkspaceFile(file: File): Promise<string> {
   if (!bundle || typeof bundle !== 'object') throw new Error('The selected file is not a supported Claude export or Cowork bundle.')
   const workspace = useWorkspaceStore.getState()
   const counts = workspace.importBundle({
-    projects: [...(Array.isArray(bundle.projects) ? bundle.projects : []), ...archiveProjects].map(p => ({...p, id:p.id || p.uuid})).filter(p => !workspace.projects.some(x => x.id === p.id)),
     artifacts: [...(Array.isArray(bundle.artifacts) ? bundle.artifacts : []), ...archiveArtifacts].filter(a => !workspace.artifacts.some(x => x.id === a.id)),
   })
   let importedSkills = 0
@@ -106,14 +105,12 @@ export async function importWorkspaceFile(file: File): Promise<string> {
   }
   const conversations: any[] = Array.isArray(bundle.conversations) ? bundle.conversations : Array.isArray(bundle.chats) ? bundle.chats : Array.isArray(bundle.chat_history) ? bundle.chat_history : []
   const {added:importedChats,messages:importedMessages,links}=await importChats([...conversations,...localChats])
-  for (const [projectId, ids] of links) {
-    const current = useWorkspaceStore.getState()
-    const project = current.projects.find(p => p.id === projectId)
-    if (project) current.updateProject(project.id, {sessionIds:[...new Set([...(project.sessionIds || []), ...ids])]})
-  }
+  const projectRows = [...(Array.isArray(bundle.projects) ? bundle.projects : []), ...archiveProjects]
+    .map(p => ({...p, id:p.id || p.uuid, name:p.name || p.title, path:p.path || p.folderPath}))
+  const plan = applyProjects(projectRows,links,false,true)
   const sourceLabel = claudePortable ? 'ClaudePortable backup' : 'export/bundle'
   const note = claudePortable ? ' For local 3P session logs, use Scan this computer in Settings.' : ''
-  return 'Import complete (' + sourceLabel + '): ' + counts.projects + ' projects, ' + importedChats + ' chats, ' + importedMessages + ' messages, ' + counts.artifacts + ' artifacts, ' + importedSkills + ' skills, and ' + importedConnectors + ' connectors.' + note
+  return 'Import complete (' + sourceLabel + '): ' + plan.created + ' new projects, ' + plan.matched + ' matched, ' + plan.skipped + ' conflicting projects skipped, ' + importedChats + ' chats, ' + importedMessages + ' messages, ' + counts.artifacts + ' artifacts, ' + importedSkills + ' skills, and ' + importedConnectors + ' connectors.' + note
 }
 function toTimestamp(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value < 1e12 ? value * 1000 : value

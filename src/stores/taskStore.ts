@@ -51,6 +51,7 @@ interface TaskState {
   refresh: () => Promise<void>
   tick: () => Promise<void>
   createTask: (data: CreateTaskInput) => Promise<ScheduledTask | null>
+  saveProjectLinks: (tasks: ScheduledTask[]) => void
   removeTask: (id: string) => Promise<void>
   toggleTask: (id: string) => Promise<void>
   triggerRun: (id: string, scheduled?: boolean) => Promise<void>
@@ -415,6 +416,12 @@ export const useTaskStore = create<TaskState>()((set, get) => {
       )
       persist(tasks, get().outputs)
       void get().triggerRun(id)
+    },
+
+    saveProjectLinks: tasks => {
+      // A failed write must not move running state to a different project.
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks))
+      persist(tasks, get().outputs)
     },
 
     removeTask: async (id) => {

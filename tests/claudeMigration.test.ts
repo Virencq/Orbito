@@ -93,3 +93,61 @@ it('recognizes legacy index keys during incremental imports', async () => {
     ]),
   ).toMatchObject({ added: 0, messages: 1 })
 })
+
+it('merges local projects by normalized Windows path and remembers source IDs after rename', async () => {
+  const store = useWorkspaceStore.getState()
+  store.upsertProject({
+    id: 'nw',
+    name: 'Neway.asia',
+    path: 'E:\\Neway',
+    sessionId: 'primary',
+    sessionIds: ['existing'],
+    instructions: 'local',
+    swarmMode: 'swarm',
+    createdAt: 7,
+    updatedAt: 9,
+  })
+  const scan = prepare({
+    roots: [],
+    projects: [{ id: 'site', name: 'Neway', path: 'e:/neway/', instructions: 'import' }],
+    conversations: [{ id: 'newchat', projectId: 'site', messages: [{ role: 'user', text: 'hello' }] }],
+    notes: [{ path: 'site.md', projectId: 'site', name: 'memory', content: 'note' }],
+    skills: [],
+    connectors: [],
+    skipped: 0,
+  })
+  const choices = { projects: true, conversations: true, notes: true, skills: false, connectors: false }
+  await importLocal(scan, choices)
+  const first = useWorkspaceStore.getState().projects.find((p) => p.id === 'nw')!
+  expect(first).toMatchObject({
+    name: 'Neway.asia',
+    path: 'E:\\Neway',
+    instructions: 'local',
+    swarmMode: 'swarm',
+    createdAt: 7,
+    sessionId: 'primary',
+    sessionIds: ['existing', 'primary', 'claude-newchat'],
+  })
+  expect(useWorkspaceStore.getState().artifacts.find((a) => a.id === 'claude-memory-site.md')?.projectId).toBe(
+    'nw',
+  )
+  store.updateProject('nw', { name: 'Changed', path: 'E:/new-folder' })
+  await importLocal(scan, choices)
+  expect(useWorkspaceStore.getState().projects.some((p) => p.id === 'claude-project-site')).toBe(false)
+  expect(useWorkspaceStore.getState().projects.find((p) => p.id === 'nw')?.sessionIds).toHaveLength(3)
+})
+
+it('maps export chat links to an existing project even with a different ID', async () => {
+  useWorkspaceStore.getState().upsertProject({ id: 'real', name: 'Real_View', createdAt: 1, updatedAt: 1 })
+  const input = {
+    projects: [{ uuid: 'ext', name: ' real-view ' }],
+    conversations: [{ id: 'rv-chat', project_uuid: 'ext', messages: [{ role: 'user', text: 'imported' }] }],
+  }
+  const file = new File([JSON.stringify(input)], 'export.json')
+  await importWorkspaceFile(file)
+  await importWorkspaceFile(file)
+  expect(useWorkspaceStore.getState().projects.find((p) => p.id === 'real')?.sessionIds).toEqual([
+    'claude-rv-chat',
+  ])
+  expect(useWorkspaceStore.getState().projects.find((p) => p.id === 'ext')).toBeUndefined()
+})
