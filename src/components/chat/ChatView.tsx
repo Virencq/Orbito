@@ -31,6 +31,7 @@ import { buildWorkspacePromptContext } from '../../utils/workspacePromptContext'
 import { readProjectInstructionFiles } from '../../utils/projectInstructionFiles'
 import {
   assembleAgentRuntimePrompt,
+  buildAgentRuntimeSnapshot,
   formatAgentSkillsBlock,
   resolveAgentSkillNames,
 } from '../../utils/agentRuntime'
@@ -393,6 +394,37 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         const currentSession = useAppStore.getState().sessions.find((item) => item.id === sid)
         if (currentSession?.title === 'New Chat') {
           updateSessionTitle(sid, content.slice(0, 40) + (content.length > 40 ? '...' : ''))
+        }
+
+        // Explicit project-chat execution uses the existing persistent runner, not a
+        // second swarm engine. Never silently convert ordinary questions or edits
+        // of old messages into jobs with new side effects.
+        const runGoal = /^\/run\s+([\s\S]+)$/i.exec(content.trim())?.[1]?.trim()
+        if (runGoal && !images?.length && !editId) {
+          if (!activeProject?.id || !workspaceDir) {
+            setError('Open a project with a workspace folder before using /run.')
+            return
+          }
+          const { useTaskStore } = await import('../../stores/taskStore')
+          if (!current()) return
+          const agentStore = useAgentStore.getState()
+          const agent = agentStore.agents.find((item) => item.id === agentStore.activeAgentId) ?? null
+          const skills = useSkillStore.getState().skills
+          const agentRuntime = buildAgentRuntimeSnapshot(agent, skills, agentStore.userProfile,
+            resolveAgentSkillNames(agent, skills, runGoal), workspaceDir)
+          const task = await useTaskStore.getState().startProjectRun({
+            projectId: activeProject.id,
+            name: runGoal.slice(0, 80),
+            goal: runGoal,
+            workspaceDir,
+            swarmMode: activeProject.swarmMode ?? 'automatic',
+            agentRuntime,
+          })
+          const messageId = 'run-' + crypto.randomUUID()
+          await complete({ info: { id: messageId, sessionID: sid, role: 'assistant', time: { created: Date.now() } },
+            parts: [{ id: messageId + '-text', type: 'text', sessionID: sid, messageID: messageId,
+              text: 'Persistent project run registered: ' + task.name + '. Track progress, verification and approvals in Operations. Results will appear in a project report conversation. Avoid overlapping edits while the run is active.' }] })
+          return
         }
 
         // Local drafts always require review before a schedule becomes active.
