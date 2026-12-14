@@ -137,8 +137,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
   // reasoning events flush first so visible event order remains deterministic.
   const pendingTextDeltasRef = useRef(new Map<string, Map<string, string>>())
   const streamFlushTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
-  const promptStartedAtRef = useRef<number | null>(null)
-  const firstVisibleOutputLoggedRef = useRef(false)
+  // Timing belongs to the accepted turn, not the currently visible chat.
+  const promptTimingsRef = useRef(new Map<string, { startedAt: number; mode: string; firstOutput: boolean; firstVisible: boolean }>())
   const flushPendingText = useCallback((sid: string) => {
     const timer = streamFlushTimersRef.current.get(sid)
     if (timer !== undefined) clearTimeout(timer)
@@ -150,10 +150,11 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
 
     const store = useAppStore.getState()
     if (!store.streamingMessage[sid]) return
-    if (!firstVisibleOutputLoggedRef.current && promptStartedAtRef.current !== null) {
-      firstVisibleOutputLoggedRef.current = true
+    const timing = promptTimingsRef.current.get(sid)
+    if (timing && !timing.firstVisible) {
+      timing.firstVisible = true
       recordPerformance('prompt.first-visible-text-commit', {
-        timeToFirstVisibleTextMs: elapsedPerformanceMs(promptStartedAtRef.current),
+        timeToFirstVisibleTextMs: elapsedPerformanceMs(timing.startedAt), mode: timing.mode,
       })
     }
     for (const [partId, delta] of pending) {
@@ -172,19 +173,20 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       streamFlushTimersRef.current.set(sid, setTimeout(() => flushPendingText(sid), 16))
     }
   }, [flushPendingText])
-  const firstOutputLoggedRef = useRef(false)
 
   const subscribeStream = useCallback(async (jcodeSessionId: string, sid: string) => {
     streamUnsubsRef.current.get(jcodeSessionId)?.()
     let unsubscribe = () => {}
     unsubscribe = await JCode.subscribeStream(jcodeSessionId, {
       onText: (partPid, delta) => {
-        if (!firstOutputLoggedRef.current && promptStartedAtRef.current !== null) {
-          firstOutputLoggedRef.current = true
-          recordPerformance('prompt.first-text-chunk', { timeToFirstOutputMs: elapsedPerformanceMs(promptStartedAtRef.current), mode: workspaceMode })
+        if (!delta || !useAppStore.getState().streamingMessage[sid]) return
+        const timing = promptTimingsRef.current.get(sid)
+        if (timing && !timing.firstOutput) {
+          timing.firstOutput = true
+          recordPerformance('prompt.first-text-chunk', { timeToFirstOutputMs: elapsedPerformanceMs(timing.startedAt), mode: timing.mode })
         }
-        if (useAppStore.getState().streamingMessage[sid]) {
-          const isFirstChunk = !firstVisibleOutputLoggedRef.current
+        {
+          const isFirstChunk = !timing?.firstVisible
           queueTextDelta(sid, partPid, delta)
           // Commit the first visible chunk immediately; batch only subsequent
           // deltas to keep the UI responsive without rerendering per token.
@@ -320,10 +322,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       // Ignore late callbacks from an exiting project or asynchronous file picker.
       if (sid !== activeSessionId) return
       if ((!content || !content.trim()) && (!images || images.length === 0)) return
-      promptStartedAtRef.current = submitStartedAt
-      firstOutputLoggedRef.current = false
-      firstVisibleOutputLoggedRef.current = false
-      recordPerformance('prompt.submit.begin', { mode: workspaceMode, hasImages: Boolean(images?.length), textLength: content.length })
       if (!sid) {
         sid = createModeSession()
       }
@@ -345,6 +343,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       }
       const turn = { controller: new AbortController(), cancelled: false, editing: !!editId, saving: false }
       turns.set(sid, turn)
+      promptTimingsRef.current.set(sid, { startedAt: submitStartedAt, mode: workspaceMode, firstOutput: false, firstVisible: false })
+      recordPerformance('prompt.submit.begin', { mode: workspaceMode, hasImages: Boolean(images?.length), textLength: content.length })
       const pendingMessageId = 'pending-' + crypto.randomUUID()
       const current = () => !turn.cancelled && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId
       let subscribed: string | undefined
@@ -355,15 +355,22 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           parts: [{ id: uid + '-0', type: 'text', text: content, sessionID: sid, messageID: uid }],
         }
         startStreaming(sid, pendingMessageId, editId ? { originalId: editId, replacement: userMessage } : undefined)
-        if (!editId && !(await addMessage(sid, userMessage))) {
-          setError('Your prompt could not be saved. It has been kept on screen; retry after checking local storage.')
-          return
+        if (!editId) {
+          const saveStartedAt = startPerformanceTimer()
+          const saved = await addMessage(sid, userMessage)
+          recordPerformance('prompt.user-message-save.complete', { durationMs: elapsedPerformanceMs(saveStartedAt), saved, mode: workspaceMode })
+          if (!saved) {
+            setError('Your prompt could not be saved. It has been kept on screen; retry after checking local storage.')
+            return
+          }
         }
         if (!current()) return
 
         // Ensure a restored session uses the complete local transcript, not a
         // stale or partially loaded sidebar snapshot.
+        const historyStartedAt = startPerformanceTimer()
         await useAppStore.getState().loadMessages(sid)
+        recordPerformance('prompt.history-ready', { durationMs: elapsedPerformanceMs(historyStartedAt), mode: workspaceMode })
         if (!current()) return
         if (useAppStore.getState().chatErrors[sid]?.startsWith('Could not load chat history')) return
         const savedHistory = useAppStore.getState().sessionMessages[sid] ?? []
@@ -456,6 +463,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         // Orbito's MCP store on every prompt; that adds startup latency and creates
         // a second source of truth.
 
+        // Warm the shared cached instruction read while ACP starts; prompt() still
+        // enforces successful loading before dispatch. This is not a second disk read.
         void JCode.readGlobalInstructions().catch(() => {})
         // Start ACP process/session initialization immediately, then overlap it
         // with local prompt-context assembly below. The CLI process startup and
@@ -566,7 +575,9 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         const allContextBlocks = [...blocks, ...projectFileInstructionBlocks.map((block) => `## Project Instruction File\n${block}`)]
         const reference = projectContext(activeProject?.id,content)
         if(reference) allContextBlocks.push(reference)
+        const protectionStartedAt = startPerformanceTimer()
         await protect(activeProject?.id,activeProject?.path)
+        recordPerformance('prompt.project-protection.complete', { durationMs: elapsedPerformanceMs(protectionStartedAt), mode: workspaceMode })
         if(!current()) return
         if (allContextBlocks.length > 0) {
           const header = activeAgent ? `[Agent: ${activeAgent.name}]` : '[Global Context]'
@@ -727,6 +738,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         }
         if (useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId) store.discardStream(sessionId)
         if (useApprovals.getState()[sessionId]) useApprovals.setState({ [sessionId]: null })
+        promptTimingsRef.current.delete(sessionId)
         turns.delete(sessionId)
       }
     },
