@@ -118,7 +118,7 @@ interface AppState {
   setChatError: (id: string, error: string | null) => void
   discardStream: (sessionId: string) => void
   finishStreaming: (sessionId: string) => void
-  commitStreamingMessage: (sessionId: string, message: KiloMessage) => void
+  commitStreamingMessage: (sessionId: string, message: KiloMessage) => Promise<boolean>
 
   // Actions - Provider
   setActiveProvider: (id: string) => void
@@ -638,13 +638,17 @@ export const useAppStore = create<AppState>()(
             streamingMessage: updatedStreaming,
           }
         })
-        db.saveMessage(
+        return db.saveMessage(
           message.info.id,
           sessionId,
           message.info.role,
           message.parts,
           message.info as unknown as Record<string, unknown>,
-        ).catch(console.warn)
+        ).then(() => true, (error) => {
+          console.warn('[appStore] assistant response save failed:', error)
+          get().setChatError(sessionId, 'The answer is on screen but could not be saved to chat history. Copy it before closing this chat.')
+          return false
+        })
       },
 
       // ---- Provider actions ----
