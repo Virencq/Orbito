@@ -117,7 +117,7 @@ describe('mcpStore', () => {
     expect(status?.error).toBe('Connection refused')
   })
 
-  it('toggles a server from disabled to enabled (connects)', () => {
+  it('toggles a server from disabled to enabled without spawning a process', async () => {
     useMCPStore.getState().addServer({
       name: 'my-server',
       type: 'stdio',
@@ -127,11 +127,24 @@ describe('mcpStore', () => {
     })
 
     // Toggle to enable — should call connectServer internally (which calls invoke)
-    useMCPStore.getState().toggleServer('my-server')
+    await useMCPStore.getState().toggleServer('my-server')
 
     const server = useMCPStore.getState().servers[0]
     expect(server.disabled).toBeFalsy()
-    // connectServer was called (via the store's internal logic), which triggers invoke
+    expect(invoke).not.toHaveBeenCalledWith('mcp_connect', expect.anything())
+  })
+
+  it('persists native toggles without deleting secrets or starting a server', async () => {
+    invoke.mockResolvedValue(undefined)
+    useMCPStore.getState().addServer({name:'google', type:'stdio', command:'node', nativeConfigured:true})
+    await useMCPStore.getState().toggleServer('google')
+    expect(invoke).toHaveBeenCalledWith('jcode_set_mcp_disabled', {name:'google', disabled:true})
+    expect(useMCPStore.getState().servers[0].disabled).toBe(true)
+    expect(invoke).not.toHaveBeenCalledWith('mcp_secret_delete', expect.anything())
+    expect(invoke).not.toHaveBeenCalledWith('mcp_connect', expect.anything())
+    invoke.mockRejectedValueOnce(new Error('write failed'))
+    await expect(useMCPStore.getState().toggleServer('google')).rejects.toThrow('write failed')
+    expect(useMCPStore.getState().servers[0].disabled).toBe(true)
   })
 
   it('leaves enabled stdio servers dormant when no live process exists', async () => {

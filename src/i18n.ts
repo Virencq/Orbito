@@ -11,7 +11,8 @@ void i18n.use(initReactI18next).init({
         mcp: {
           title: 'MCP Servers',
           description: 'Manage Model Context Protocol servers available to Orbito and JCode.',
-          syncAll: 'Sync All',
+          syncAll: 'Refresh configuration',
+          protocol: 'MCP', configuration: 'Configuration', type: 'Type', command: 'Command', url: 'URL', refresh: 'Refresh', remove: 'Remove', connectionError: 'Connection error', availableTools: '{{count}} tools', resources: '{{count}} resources',
           addServer: 'Add Server',
           emptyTitle: 'No MCP servers configured',
           emptyDesc: 'Add a server or sync to import servers from your JCode configuration.',

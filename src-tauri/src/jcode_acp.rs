@@ -592,8 +592,55 @@ pub async fn jcode_doctor() -> Result<Value, String> {
     .map_err(|e| format!("JCode doctor task failed: {e}"))?
 }
 
+static MCP_CONFIG_EDIT: Mutex<()> = Mutex::new(());
+
+fn set_mcp_disabled(config: &mut Value, name: &str, disabled: bool) -> Result<(), String> {
+    let entry = config.get_mut("mcpServers").and_then(Value::as_object_mut)
+        .and_then(|servers| servers.get_mut(name)).and_then(Value::as_object_mut)
+        .ok_or_else(|| format!("Native JCode MCP server '{name}' not found in user mcp.json."))?;
+    entry.insert("disabled".into(), json!(disabled));
+    if entry.contains_key("enabled") { entry.insert("enabled".into(), json!(!disabled)); }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn jcode_set_mcp_disabled(name: String, disabled: bool) -> Result<(), String> {
+    let _guard = MCP_CONFIG_EDIT.lock().map_err(|e| e.to_string())?;
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from).ok_or("Unable to resolve the user home directory.")?;
+    let path = home.join(".jcode").join("mcp.json");
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("Cannot read JCode MCP configuration: {e}"))?;
+    let mut config: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JCode MCP configuration: {e}"))?;
+    set_mcp_disabled(&mut config, &name, disabled)?;
+    let content = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
+    if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
+        return Err("JCode MCP configuration changed concurrently; refresh and retry.".into());
+    }
+    std::fs::write(&path, content).map_err(|e| format!("Cannot save JCode MCP configuration: {e}"))
+}
+
+#[cfg(test)]
+mod mcp_toggle_tests {
+    use super::*;
+    #[test]
+    fn toggle_preserves_native_entry_and_other_servers() {
+        let mut cfg = json!({"mcpServers":{"google":{"command":"node","env":{"TOKEN":"example"},"enabled":true},"other":{"command":"python"}},"extra":42});
+        let original = cfg.clone();
+        set_mcp_disabled(&mut cfg, "google", true).unwrap();
+        assert_eq!(cfg["mcpServers"]["google"]["disabled"], true);
+        assert_eq!(cfg["mcpServers"]["google"]["enabled"], false);
+        assert_eq!(cfg["mcpServers"]["google"]["env"], original["mcpServers"]["google"]["env"]);
+        assert_eq!(cfg["mcpServers"]["other"], original["mcpServers"]["other"]);
+        assert_eq!(cfg["extra"], original["extra"]);
+        set_mcp_disabled(&mut cfg, "google", false).unwrap();
+        assert_eq!(cfg["mcpServers"]["google"]["enabled"], true);
+        assert!(set_mcp_disabled(&mut cfg, "missing", true).is_err());
+    }
+}
+
 #[tauri::command]
 pub fn jcode_sync_mcp_config(servers: Value) -> Result<Value, String> {
+    let _guard = MCP_CONFIG_EDIT.lock().map_err(|e| e.to_string())?;
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from).ok_or("Unable to resolve the user home directory.")?;
     let dir = home.join(".jcode");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create JCode config directory: {e}"))?;
