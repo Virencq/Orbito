@@ -381,7 +381,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         const complete = async (answer: KiloMessage) => {
           if (!current()) return
           if (!editId) {
-            commitStreamingMessage(sessionId, answer)
+            const saveStartedAt = startPerformanceTimer()
+            const saved = await commitStreamingMessage(sessionId, answer)
+            recordPerformance('prompt.assistant-message-save.complete', { durationMs: elapsedPerformanceMs(saveStartedAt), saved, mode: workspaceMode })
+            if (!saved) throw new Error('The answer is on screen but could not be saved to chat history. Copy it before closing this chat.')
             return
           }
           const before = useAppStore.getState().sessionMessages[sessionId] ?? []
