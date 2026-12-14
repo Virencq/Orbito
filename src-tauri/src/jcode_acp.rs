@@ -329,7 +329,9 @@ pub fn jcode_prompt(
     if let Some(value) = permission_rules { params["permissionRules"] = value; }
     if let Some(value) = workspace_roots { params["workspaceRoots"] = value; }
     if let Some(value) = web_search_config { params["webSearchConfig"] = value; }
-    send_rpc(&session.stdin, request_id, "session/prompt", params)?;
+    let stdin = session.stdin.clone();
+    drop(sessions);
+    send_rpc(&stdin, request_id, "session/prompt", params)?;
     // ACP is streamed: return immediately after the request is written.
     // The background reader forwards session/update chunks and the final
     // session/prompt response to the frontend through jcode://event.
@@ -384,28 +386,18 @@ pub fn jcode_cancel(state: State<'_, JCodeState>, session_id: String) -> Result<
     let sessions = state.0.lock().map_err(|e| e.to_string())?;
     let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
     let request_id = session.next_request_id.fetch_add(1, Ordering::Relaxed);
-    send_rpc(
-        &session.stdin,
-        request_id,
-        "session/cancel",
-        json!({"sessionId": session.session_id}),
-    )
+    let stdin = session.stdin.clone();
+    let params = json!({"sessionId": session.session_id});
+    drop(sessions);
+    send_rpc(&stdin, request_id, "session/cancel", params)
 }
 
 #[tauri::command]
 pub fn jcode_close_session(state: State<'_, JCodeState>, session_id: String) -> Result<(), String> {
-    let mut sessions = state.0.lock().map_err(|e| e.to_string())?;
-    if let Some(mut session) = sessions.remove(&session_id) {
-        // Never block the UI indefinitely waiting for an ACP process to exit.
-        // JCode receives the close request, then the process is terminated
-        // explicitly if it does not exit on its own.
-        let request_id = session.next_request_id.fetch_add(1, Ordering::Relaxed);
-        let _ = send_rpc(
-            &session.stdin,
-            request_id,
-            "session/close",
-            json!({"sessionId": session.session_id}),
-        );
+    // Remove under the registry lock, but never write to a potentially
+    // blocked ACP pipe or wait for a child while holding that lock.
+    let session = state.0.lock().map_err(|e| e.to_string())?.remove(&session_id);
+    if let Some(mut session) = session {
         let _ = session.child.kill();
         let _ = session.child.wait();
     }

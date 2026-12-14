@@ -791,7 +791,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     if (activeSessionId) flushPendingText(activeSessionId)
     if (activeJCodeSessionId) {
       useAppStore.getState().setSessionPiId(activeSessionId!, undefined)
-      void JCode.abortSession(activeJCodeSessionId).catch(console.warn).finally(() => JCode.deleteSession(activeJCodeSessionId).catch(() => {}))
+      void JCode.stopSession(activeJCodeSessionId).catch(console.warn)
       streamUnsubsRef.current.get(activeJCodeSessionId)?.()
       streamUnsubsRef.current.delete(activeJCodeSessionId)
     }

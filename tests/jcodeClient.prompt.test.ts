@@ -60,6 +60,30 @@ describe('JCode prompt event lifecycle', () => {
     expect(unlistenMock).toHaveBeenCalledTimes(1)
   })
 
+  it('requests native cancellation and closes a dispatched session on abort', async () => {
+    const controller = new AbortController()
+    listenMock.mockResolvedValue(unlistenMock)
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { content: '' }
+      if (command === 'jcode_prompt') controller.abort()
+    })
+    const { prompt } = await import('../src/utils/jcodeClient')
+    await expect(prompt('abort-test', 'work', { signal: controller.signal })).resolves.toMatchObject({ error: 'Cancelled' })
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_close_session', { sessionId: 'abort-test' }))
+    expect(invokeMock).toHaveBeenCalledWith('jcode_cancel', { sessionId: 'abort-test' })
+  })
+
+  it('bounds a dispatched prompt even when dispatch never resolves', async () => {
+    listenMock.mockResolvedValue(unlistenMock)
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { content: '' }
+      if (command === 'jcode_prompt') return new Promise(() => {})
+    })
+    const { prompt } = await import('../src/utils/jcodeClient')
+    await expect(prompt('deadline-test', 'work', { executionTimeoutMs: 10 })).resolves.toMatchObject({ error: expect.stringContaining('deadline reached') })
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_close_session', { sessionId: 'deadline-test' }))
+  })
+
   it('forwards image attachments to the ACP bridge', async () => {
     let handler: ((event: any) => void) | undefined
     listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {

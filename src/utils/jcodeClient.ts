@@ -57,6 +57,8 @@ export interface JCodePromptOptions {
   webSearchConfig?: unknown;
   allowedSseMcpToolNames?: string[];
   signal?: AbortSignal;
+  /** Project work-cycle deadline in milliseconds; zero disables it. */
+  executionTimeoutMs?: number;
   executionMode?: 'automatic' | 'swarm';
   /** Transparent ordinary chat; explicit saved global instructions still apply. */
   directInput?: boolean;
@@ -381,6 +383,7 @@ function projectDelegation(mode: 'automatic' | 'swarm') {
 const taskGuidance = [
   'For background operations use bg action="list" status_filter="running" session_only=true to identify the intended live task. Use its exact task_id for wait or cancel. Keep worker IDs separate.',
   'If multiple tasks match, resolve by purpose or ask. Never guess or default to latest. Cancel only when needed, one task_id per cancel call, never task_ids. Recheck remaining targets before cancelling.',
+  'After a shell or file operation hangs, retry only once with a materially different method. On Windows prefer PowerShell over Bash for Windows paths; test local and network paths separately. For Office/PDF files stage a read-only local copy once if needed, then use an available native parser; never pass raw binary to the model. If parsing still fails, record the file and blocker and continue independent work. Preserve MCP credentials; diagnose before reconnecting. Checkpoint verified work before ending a bounded cycle. Never automatically replay uncertain writes.',
   'Never retry a missing ID or assume success. Check available results once and report any unconfirmed outcome. Supply integer arguments as JSON numbers (100), never strings ("100").',
 ].join(' ')
 
@@ -435,6 +438,8 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
 async function dispatchPrompt(sessionId: string, finalPrompt: string, options: JCodePromptOptions): Promise<{ text: string; error?: string }> {
   let unlisten: (() => void) | undefined
   let settled = false
+  let dispatched = false
+  let deadline: ReturnType<typeof setTimeout> | undefined
   let resolveCompletion!: (result: { text: string; error?: string }) => void
   const completion = new Promise<{ text: string; error?: string }>((resolve) => {
     resolveCompletion = resolve
@@ -444,11 +449,17 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
     if (settled) return
     settled = true
     options.signal?.removeEventListener('abort', abort)
+    if (deadline !== undefined) clearTimeout(deadline)
     unlisten?.()
     resolveCompletion(result)
   }
 
-  const abort = () => finish({ text: '', error: 'Cancelled' })
+  const interrupt = (error: string) => {
+    if (settled) return
+    if (dispatched) void stopSession(sessionId).catch(console.warn)
+    finish({ text: '', error })
+  }
+  const abort = () => interrupt('Cancelled')
   try {
     unlisten = await listen<any>('jcode://event', (event) => {
       const payload = event.payload
@@ -480,7 +491,12 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
     // The completion listener must be installed before sending the ACP request.
     const dispatchStartedAt = startPerformanceTimer()
     recordPerformance('prompt.acp-dispatch.begin', { promptChars: finalPrompt.length })
-    await invoke('jcode_prompt', {
+    const timeout = options.executionTimeoutMs ?? (options.executionMode ? 15 * 60_000 : 0)
+    if (Number.isFinite(timeout) && timeout > 0) {
+      deadline = setTimeout(() => interrupt('JCode execution deadline reached. Work may be partial; inspect saved files before resuming. Cancellation requested.'), timeout)
+    }
+    dispatched = true
+    void invoke('jcode_prompt', {
       sessionId,
       prompt: finalPrompt,
       ...(options.images?.length ? { images: options.images } : {}),
@@ -488,14 +504,13 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       ...(options.permissionRules !== undefined ? { permissionRules: options.permissionRules } : {}),
       ...(options.workspaceRoots !== undefined ? { workspaceRoots: options.workspaceRoots } : {}),
       ...(options.webSearchConfig !== undefined ? { webSearchConfig: options.webSearchConfig } : {}),
-    })
-    recordPerformance('prompt.acp-dispatch.accepted', {
-      dispatchInvokeMs: elapsedPerformanceMs(dispatchStartedAt),
-    })
+    }).then(() => {
+      recordPerformance('prompt.acp-dispatch.accepted', {
+        dispatchInvokeMs: elapsedPerformanceMs(dispatchStartedAt),
+      })
+    }).catch((error) => finish({ text: '', error: error instanceof Error ? error.message : String(error) }))
   } catch (error) {
-    options.signal?.removeEventListener('abort',abort)
-    unlisten?.()
-    return { text: '', error: error instanceof Error ? error.message : String(error) }
+    finish({ text: '', error: error instanceof Error ? error.message : String(error) })
   }
 
   return completion
@@ -503,6 +518,21 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
 
 export async function abortSession(sessionId: string) {
   await invoke('jcode_cancel', { sessionId });
+}
+
+// One native cancellation/close sequence per interrupted ACP process.
+const stoppingSessions = new Map<string, Promise<void>>()
+export function stopSession(sessionId: string): Promise<void> {
+  const existing = stoppingSessions.get(sessionId)
+  if (existing) return existing
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const grace = new Promise<void>((resolve) => { timer = setTimeout(resolve, 2000) })
+  const operation = Promise.race([abortSession(sessionId).catch(() => {}), grace])
+    .finally(() => { if (timer !== undefined) clearTimeout(timer) })
+    .then(() => deleteSession(sessionId))
+    .finally(() => stoppingSessions.delete(sessionId))
+  stoppingSessions.set(sessionId, operation)
+  return operation
 }
 
 export async function deleteSession(sessionId: string) {
