@@ -33,24 +33,32 @@ export function timings(): string[] {
   flush()
   try {
     const log = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-    return ['timeToFirstVisibleTextMs', 'timeToFirstOutputMs', 'dispatchInvokeMs'].map((key) => {
+    if (!Array.isArray(log)) return ['Diagnostics unavailable']
+    const metrics: { label: string; key: string; phase?: string }[] = [
+      { label: 'timeToFirstVisibleTextMs', key: 'timeToFirstVisibleTextMs' },
+      { label: 'timeToFirstOutputMs', key: 'timeToFirstOutputMs' },
+      { label: 'dispatchInvokeMs', key: 'dispatchInvokeMs' },
+      { label: 'User message save', key: 'durationMs', phase: 'prompt.user-message-save.complete' },
+      { label: 'History ready', key: 'durationMs', phase: 'prompt.history-ready' },
+      { label: 'ACP session creation', key: 'durationMs', phase: 'prompt.jcode-session-create.complete' },
+      { label: 'Context assembly', key: 'durationMs', phase: 'prompt.context-build.complete' },
+      { label: 'Project protection', key: 'durationMs', phase: 'prompt.project-protection.complete' },
+      { label: 'Stream listener ready', key: 'durationMs', phase: 'prompt.stream-subscription.ready' },
+      { label: 'Global instructions', key: 'durationMs', phase: 'prompt.global-instructions.loaded' },
+      { label: 'Assistant message save', key: 'durationMs', phase: 'prompt.assistant-message-save.complete' },
+    ]
+    return metrics.map(({ label, key, phase }) => {
       const values: number[] = log
+        .filter((entry: any) => entry && (!phase || entry.phase === phase))
         .map((entry: any) => entry[key])
-        .filter(Number.isFinite)
+        .filter((value: unknown): value is number => typeof value === 'number' && Number.isFinite(value))
         .sort((a: number, b: number) => a - b)
-      return (
-        key +
-        ' · ' +
-        (values.length
-          ? 'median ' +
-            values[Math.floor(values.length / 2)] +
-            ' ms · p95 ' +
-            values[Math.ceil(values.length * 0.95) - 1] +
-            ' ms · ' +
-            values.length +
-            ' samples'
-          : 'no samples')
-      )
+      const middle = Math.floor(values.length / 2)
+      const median = values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2
+      return label + ' · ' + (values.length
+        ? 'median ' + Math.round(median) + ' ms · p95 ' +
+          values[Math.ceil(values.length * 0.95) - 1] + ' ms · ' + values.length + ' samples'
+        : 'no samples')
     })
   } catch {
     return ['Diagnostics unavailable']
