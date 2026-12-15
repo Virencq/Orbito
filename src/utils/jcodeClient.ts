@@ -378,7 +378,7 @@ function projectDelegation(mode: 'automatic' | 'swarm') {
       ? 'PROJECT DELEGATION: For substantive project work, first attempt native JCode worker delegation unless the user forbids it. Report unavailable delegation or failed assignments.'
       : 'PROJECT DELEGATION: Automatic mode. For substantive project goals with independent work lanes (including business operations, audits, research and coding), actively use native JCode workers. Do not wait for the user to request delegation. Keep trivial questions and genuinely indivisible tasks single-agent.',
     'For workspace discovery, list or search directories first. Read only individual files. If access is denied, do not retry the same operation or elevate permissions. Continue with accessible files and report the skipped path and any resulting gaps.',
-    'When delegating, use only exposed swarm actions and permissions. As root, check the current swarm roster once if supported. Reassign suitable idle workers in this project before spawning. Never infer availability from history or use unrelated sessions.',
+    'For multi-lane audits, attempt native delegation before document extraction; if no native swarm tool is exposed, explicitly report that limitation in the final result. Never claim workers ran without returned worker IDs. When delegating, use only exposed swarm actions and permissions. As root, check the current swarm roster once if supported. Reassign suitable idle workers in this project before spawning. Never infer availability from history or use unrelated sessions.',
     'Plan briefly; inspect only enough to identify independent lanes, then dispatch workers immediately before reading their assigned files yourself. Give each worker a distinct named task with a concrete deliverable. For reviews, split evidence by scope. Preserve read-only constraints. Do not publish or edit without authorization.',
     'For uncovered tasks dispatch workers immediately using one spawn call per worker. Start with at most two simultaneous specialist workers; do not spawn further workers until a slot is free. Example: {"action":"spawn","label":"Finance review","tasks":["Reconcile statements","Report discrepancies"],"prompt":"Read only; cite evidence."}. Follow the exposed runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself; do not duplicate their investigations.',
     'If a spawn fails due to a schema error, retry once with corrected arguments (tasks is optional if the runtime allows). If the runtime does not expose native delegation, do not simulate workers with shell/background tasks. If delegation is unavailable, report the exact reason and continue authorized work yourself. Use one swarm await_members request per batch of actual active worker IDs when supported, mode all, not repeated status polling. Integrate results and verify conflicts.',
@@ -421,7 +421,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   }
 
   const projectContext = duplicateProjectContext(text)
-  const smartEnabled = !options.directInput && smartPromptEnabled()
+  const smartEnabled = (!options.directInput || !!options.executionMode) && smartPromptEnabled()
   const smartContext = smartEnabled ? resolveSmartPrompt(text) : ''
   const windowsWorkspace = smartEnabled && /^[a-z]:[\\\\/]|^\\\\\\\\/i.test(options.workspaceDir ?? '')
     ? 'Windows workspace: prefer PowerShell and native document parsers. For slow or remote files, stage one read-only local copy before parsing; never feed binary data to the model. Resume from saved registers and checkpoints when requested.' : ''
@@ -434,6 +434,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
     projectContext,
     smartContext ? 'LOCAL INTENT HINT (user request remains authoritative): ' + smartContext : '',
     windowsWorkspace,
+    smartEnabled && options.executionMode ? 'For resumed work, read the existing task register first. Record source references, calculation inputs, unresolved discrepancies and acceptance evidence before marking tasks complete. Distinguish invoices from verified outstanding balances and proposed schedules from created schedules. Verify tool schemas before invoking unfamiliar tools. Checkpoint after each completed independent lane; do not repeat completed discovery.' : '',
     !options.directInput || options.executionMode || projectContext ? taskGuidance : '',
     options.executionMode ? projectDelegation(options.executionMode) : '',
     text,
