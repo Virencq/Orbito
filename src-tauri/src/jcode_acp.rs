@@ -263,7 +263,13 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
         "clientInfo": {"name":"Orbito","version":"0.1.0"},
         "clientCapabilities": {"subagents": {}, "session": {"notices": {}}}
     }))?;
-    let _ = read_until_response(&response_rx, 1)?;
+    let initialization = read_until_response(&response_rx, 1)?;
+    // Log capability names only, never credentials or arbitrary server payloads.
+    let capability_names: Vec<&str> = initialization.get("agentCapabilities")
+        .and_then(Value::as_object)
+        .map(|caps| caps.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    eprintln!("[Orbito ACP] advertised agent capability names: {:?}", capability_names);
     eprintln!("[Orbito ACP] initialize ready in {} ms", started.elapsed().as_millis());
     let session_started = Instant::now();
 
@@ -284,6 +290,10 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
     };
     sessions.insert(session_id.clone(), process);
     drop(sessions);
+    let _ = app.emit_to("main", "jcode://event", JCodeEvent {
+        session_id: session_id.clone(),
+        event: json!({"method":"orbito/capabilities","params":{"agentCapabilityNames":capability_names}}),
+    });
     start_reader(app, session_id.clone(), response_rx, permission_requests, state.clone());
     Ok(session_id)
 }
