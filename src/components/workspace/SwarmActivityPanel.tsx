@@ -47,6 +47,7 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers: chatWorke
   const active = tasks.filter((task) => task.lastStatus === 'running')
   const queued = tasks.filter((task) => task.lastStatus === 'pending')
   const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
+  const delegationSummary = workers.length ? '' : attempts.length ? 'Delegation requested; no native worker identity reported.' : hasPreviousTurn && !liveChat ? 'No native spawn request or worker event recorded for the last reply.' : liveChat ? 'Awaiting native delegation events.' : ''
   const failedAttempts = attempts.filter((attempt) => attempt.state.status === 'error')
   const hasActivity = tasks.length > 0 || liveChat || workers.length > 0 || attempts.length > 0 || notices.length > 0
   const isActive = liveChat || active.length > 0
@@ -75,7 +76,7 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers: chatWorke
   if (!hasActivity) return (
     <section className="border-b border-border px-4 py-3" aria-label="Swarm activity">
       <h2 className="text-base font-semibold text-text">Swarm activity</h2>
-      <p className="mt-1 text-xs text-text-secondary">{hasPreviousTurn ? 'No workers reported for the last reply.' : 'Waiting for a project task.'}</p>
+      <p className="mt-1 text-xs text-text-secondary">{delegationSummary || 'Waiting for a project task.'}</p>
     </section>
   )
 
@@ -164,6 +165,7 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers: chatWorke
         <span>{queued.length} queued</span>
         <span>{attention.length + failedAttempts.length + needsAction.length} needs attention</span>
       </div>
+      {delegationSummary && <p className="mt-2 text-xs text-text-secondary">{delegationSummary}</p>}
       <p className="mt-2 text-xs leading-4 text-text-secondary">JCode roster · hover over a worker for its session ID.</p>
     </section>
   )
