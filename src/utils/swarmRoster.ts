@@ -45,8 +45,19 @@ export const useRunRosters = create<Record<string, RunRoster>>(() => ({}))
 export function reportRunWorker(taskId: string, root: string, update: WorkerUpdate) {
   const part = workerPart(root, taskId, root, update)
   const run = useRunRosters.getState()[taskId]
-  const workers = run?.root === root ? run.workers.slice() : []
-  const index = workers.findIndex(worker => worker.id === part.id)
+  const existing = run?.root === root ? run.workers : []
+  const index = existing.findIndex(worker => worker.id === part.id)
+  if (index !== -1) {
+    const previous = existing[index]
+    // These parts contain only scalar roster fields and a small status object.
+    // Suppress identical snapshots before allocating a new array or notifying React.
+    const before = previous.args as Record<string, unknown>
+    const after = part.args as Record<string, unknown>
+    if (previous.name === part.name &&
+        previous.state.status === part.state.status &&
+        Object.keys(after).every(key => before[key] === after[key])) return
+  }
+  const workers = existing.slice()
   if (index === -1) workers.push(part)
   else workers[index] = part
   useRunRosters.setState({ [taskId]: { root, workers } })
