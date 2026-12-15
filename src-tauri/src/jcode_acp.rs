@@ -299,8 +299,11 @@ pub fn jcode_prompt(
     workspace_roots: Option<Value>,
     web_search_config: Option<Value>,
 ) -> Result<(), String> {
-    let sessions = state.0.lock().map_err(|e| e.to_string())?;
-    let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
+    let (stdin, native_session_id, request_id) = {
+        let sessions = state.0.lock().map_err(|e| e.to_string())?;
+        let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
+        (session.stdin.clone(), session.session_id.clone(), session.next_request_id.fetch_add(1, Ordering::Relaxed))
+    };
     if prompt.trim().is_empty() && images.as_ref().is_none_or(Vec::is_empty) {
         return Err("Prompt cannot be empty.".to_string());
     }
@@ -320,18 +323,17 @@ pub fn jcode_prompt(
         }));
     }
 
-    let request_id = session.next_request_id.fetch_add(1, Ordering::Relaxed);
     let mut params = json!({
-        "sessionId": session.session_id,
+        "sessionId": native_session_id,
         "prompt": content
     });
     if let Some(value) = permission_mode { params["permissionMode"] = json!(value); }
     if let Some(value) = permission_rules { params["permissionRules"] = value; }
     if let Some(value) = workspace_roots { params["workspaceRoots"] = value; }
     if let Some(value) = web_search_config { params["webSearchConfig"] = value; }
-    let stdin = session.stdin.clone();
-    drop(sessions);
+    let dispatch_started = Instant::now();
     send_rpc(&stdin, request_id, "session/prompt", params)?;
+    eprintln!("[Orbito ACP] prompt pipe dispatch in {} us", dispatch_started.elapsed().as_micros());
     // ACP is streamed: return immediately after the request is written.
     // The background reader forwards session/update chunks and the final
     // session/prompt response to the frontend through jcode://event.
