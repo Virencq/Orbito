@@ -161,7 +161,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       store.appendStreamingDelta(sid, partId, delta)
     }
   }, [])
-  const queueTextDelta = useCallback((sid: string, partId: string, delta: string) => {
+  const queueTextDelta = useCallback((sid: string, partId: string, delta: string, immediate = false) => {
     let pending = pendingTextDeltasRef.current.get(sid)
     if (!pending) {
       pending = new Map<string, string>()
@@ -169,6 +169,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     }
     pending.set(partId, (pending.get(partId) || '') + delta)
 
+    if (immediate) {
+      flushPendingText(sid)
+      return
+    }
     if (!streamFlushTimersRef.current.has(sid)) {
       streamFlushTimersRef.current.set(sid, setTimeout(() => flushPendingText(sid), 16))
     }
@@ -187,10 +191,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         }
         {
           const isFirstChunk = !timing?.firstVisible
-          queueTextDelta(sid, partPid, delta)
-          // Commit the first visible chunk immediately; batch only subsequent
-          // deltas to keep the UI responsive without rerendering per token.
-          if (isFirstChunk) flushPendingText(sid)
+          // First output bypasses timer allocation; subsequent chunks are batched.
+          queueTextDelta(sid, partPid, delta, isFirstChunk)
         }
       },
       onThinking: (delta) => {
@@ -212,7 +214,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       },
       onToolCall: (id, name, args, status, targetPath) => {
         flushPendingText(sid)
-        console.log('[Orbito] Tool call:', name, id)
+        if (import.meta.env.DEV) console.log('[Orbito] Tool call:', name, id)
         usePetStore.getState().onWorking()
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
