@@ -441,8 +441,26 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   return dispatchPrompt(sessionId, finalPrompt, options)
 }
 
+type CompletionHandler = (rpc: any) => void
+const completionHandlers = new Map<string, CompletionHandler>()
+let completionRouterReady: Promise<() => void> | undefined
+
+function ensureCompletionRouter(): Promise<() => void> {
+  if (!completionRouterReady) {
+    completionRouterReady = listen<any>('jcode://event', ({ payload }) => {
+      if (typeof payload?.sessionId === 'string') {
+        completionHandlers.get(payload.sessionId)?.(payload.event)
+      }
+    }).catch((error) => {
+      completionRouterReady = undefined
+      throw error
+    })
+  }
+  return completionRouterReady
+}
+
 async function dispatchPrompt(sessionId: string, finalPrompt: string, options: JCodePromptOptions): Promise<{ text: string; error?: string }> {
-  let unlisten: (() => void) | undefined
+  let registeredHandler: CompletionHandler | undefined
   let settled = false
   let dispatched = false
   let deadline: ReturnType<typeof setTimeout> | undefined
@@ -456,7 +474,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
     settled = true
     options.signal?.removeEventListener('abort', abort)
     if (deadline !== undefined) clearTimeout(deadline)
-    unlisten?.()
+    if (registeredHandler && completionHandlers.get(sessionId) === registeredHandler) completionHandlers.delete(sessionId)
     resolveCompletion(result)
   }
 
@@ -467,11 +485,12 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   }
   const abort = () => interrupt('Cancelled')
   try {
-    unlisten = await listen<any>('jcode://event', (event) => {
-      const payload = event.payload
-      if (payload?.sessionId !== sessionId) return
-      const rpc = payload?.event
-
+    await ensureCompletionRouter()
+    if (completionHandlers.has(sessionId)) {
+      finish({ text: '', error: 'A prompt is already active in this JCode session.' })
+      return completion
+    }
+    registeredHandler = (rpc) => {
       if (rpc?.error) {
         finish({ text: '', error: String(rpc.error?.message || rpc.error) })
       } else if (rpc?.result?.stopReason) {
@@ -482,10 +501,8 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       } else if (rpc?.method === 'session/closed') {
         finish({ text: '', error: 'JCode ACP session closed before the prompt completed.' })
       }
-    })
-
-    // A completion event can arrive immediately after listener registration.
-    if (settled) { unlisten(); return completion }
+    }
+    completionHandlers.set(sessionId, registeredHandler)
     options.signal?.addEventListener('abort',abort,{once:true})
     if (options.signal?.aborted) {
       finish({ text: '', error: 'Cancelled' })
