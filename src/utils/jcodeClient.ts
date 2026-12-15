@@ -12,32 +12,38 @@ interface GlobalInstructionsDocument { path: string; content: string }
 const GLOBAL_INSTRUCTIONS_CACHE_TTL_MS = 15_000
 let globalInstructionsCache: { document: GlobalInstructionsDocument; loadedAt: number } | null = null
 let globalInstructionsLoad: Promise<GlobalInstructionsDocument> | null = null
+let globalInstructionsGeneration = 0
 
-/** Reuse global instructions across rapid prompts; settings saves invalidate the cache. */
+/** Reuse instructions across rapid prompts without allowing stale reads to overwrite saves. */
 export async function readGlobalInstructions(): Promise<GlobalInstructionsDocument> {
   if (globalInstructionsCache && Date.now() - globalInstructionsCache.loadedAt < GLOBAL_INSTRUCTIONS_CACHE_TTL_MS) {
     return globalInstructionsCache.document
   }
   if (globalInstructionsLoad) return globalInstructionsLoad
 
-  globalInstructionsLoad = invoke<GlobalInstructionsDocument>('jcode_read_global_instructions')
+  const generation = globalInstructionsGeneration
+  const load = invoke<GlobalInstructionsDocument>('jcode_read_global_instructions')
     .then((document) => {
+      if (generation !== globalInstructionsGeneration) return readGlobalInstructions()
       globalInstructionsCache = { document, loadedAt: Date.now() }
       return document
     })
-    .finally(() => { globalInstructionsLoad = null })
-
-  return globalInstructionsLoad
+    .finally(() => { if (globalInstructionsLoad === load) globalInstructionsLoad = null })
+  globalInstructionsLoad = load
+  return load
 }
 
 export async function saveGlobalInstructions(content: string): Promise<GlobalInstructionsDocument> {
   const document = await invoke<GlobalInstructionsDocument>('jcode_save_global_instructions', { content })
+  invalidateGlobalInstructionsCache()
   globalInstructionsCache = { document, loadedAt: Date.now() }
   return document
 }
 
 export function invalidateGlobalInstructionsCache() {
+  globalInstructionsGeneration++
   globalInstructionsCache = null
+  globalInstructionsLoad = null
 }
 
 export interface JCodePromptOptions {
