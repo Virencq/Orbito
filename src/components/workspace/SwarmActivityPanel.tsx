@@ -1,5 +1,6 @@
 import { useRunRosters } from '../../utils/swarmRoster'
 import { useState, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import type { ScheduledTask } from '../../types/task'
 import type { ToolPart } from '../../types'
 
@@ -39,10 +40,10 @@ function statusLabel(status: ScheduledTask['lastStatus']): string {
 
 /** Lightweight project-run topology. It only renders workers represented by real task records. */
 export function SwarmActivityPanel({ tasks, liveChat = false, workers: chatWorkers = [], attempts = [], notices = [], hasPreviousTurn = false }: SwarmActivityPanelProps) {
-  const rosters = useRunRosters()
-  const background = tasks.flatMap(task => rosters[task.id]?.workers ?? [])
+  const background = useRunRosters(useShallow(rosters => tasks.flatMap(task => rosters[task.id]?.workers ?? [])))
+  const backgroundSet = new Set(background)
   const workers = [...chatWorkers, ...background]
-  const isLive = (worker: ToolPart) => liveChat || background.includes(worker)
+  const isLive = (worker: ToolPart) => liveChat || backgroundSet.has(worker)
   const active = tasks.filter((task) => task.lastStatus === 'running')
   const queued = tasks.filter((task) => task.lastStatus === 'pending')
   const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
@@ -55,9 +56,20 @@ export function SwarmActivityPanel({ tasks, liveChat = false, workers: chatWorke
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!runningWorkers.length) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 5000)
-    return () => window.clearInterval(timer)
+    let timer: number | undefined
+    const syncVisibility = () => {
+      if (timer !== undefined) window.clearInterval(timer)
+      timer = undefined
+      if (document.hidden) return
+      setNow(Date.now())
+      timer = window.setInterval(() => setNow(Date.now()), 5000)
+    }
+    syncVisibility()
+    document.addEventListener('visibilitychange', syncVisibility)
+    return () => {
+      if (timer !== undefined) window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', syncVisibility)
+    }
   }, [runningWorkers.length])
 
   if (!hasActivity) return (
