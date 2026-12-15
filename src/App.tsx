@@ -435,7 +435,9 @@ function App() {
     // discovery. MCP, skills and JCode status are useful background work, but
     // must not compete with the first chat paint and SQLite hydration.
     let backgroundStartup: number | undefined
+    let disposed = false
     const scheduleBackgroundDiscovery = () => {
+      if (disposed) return
       // Start optional native discovery only after SQLite/session hydration has
       // finished; a fixed delay from app mount can overlap a slow cold startup.
       backgroundStartup = window.setTimeout(() => {
@@ -511,7 +513,12 @@ function App() {
         activateCodeProject(activeCodeProject)
       }
       const state = useAppStore.getState()
-      const codeHistory = state.codeActiveSessionId ? state.loadMessages(state.codeActiveSessionId) : undefined
+      const codeMessagesStartedAt = startPerformanceTimer()
+      const codeHistory = state.codeActiveSessionId ? state.loadMessages(state.codeActiveSessionId).then(() => {
+        recordPerformance('startup.active-code-history.complete', { durationMs: elapsedPerformanceMs(codeMessagesStartedAt), messageCount: useAppStore.getState().sessionMessages[state.codeActiveSessionId!]?.length ?? 0 })
+      }) : undefined
+      // Attach a rejection handler immediately while Cowork history is loading.
+      void codeHistory?.catch(() => {})
       if (state.activeSessionId) {
         const activeMessagesStartedAt = startPerformanceTimer()
         await state.loadMessages(state.activeSessionId)
@@ -519,11 +526,7 @@ function App() {
       }
       // Code sessions are independent of Cowork selection and must hydrate after
       // SQLite is initialized, even if CodeWorkspace mounted before startup finished.
-      if (state.codeActiveSessionId) {
-        const codeMessagesStartedAt = startPerformanceTimer()
-        await codeHistory
-        recordPerformance('startup.active-code-history.complete', { durationMs: elapsedPerformanceMs(codeMessagesStartedAt), messageCount: useAppStore.getState().sessionMessages[state.codeActiveSessionId]?.length ?? 0 })
-      }
+      await codeHistory
       await secretsReady
       recordPerformance('startup.hydration.complete', { durationMs: elapsedPerformanceMs(startupStartedAt) })
       scheduleBackgroundDiscovery()
@@ -533,7 +536,7 @@ function App() {
       scheduleBackgroundDiscovery()
     })
 
-    return () => { if (backgroundStartup !== undefined) window.clearTimeout(backgroundStartup); window.cancelAnimationFrame(firstFrame) }
+    return () => { disposed = true; if (backgroundStartup !== undefined) window.clearTimeout(backgroundStartup); window.cancelAnimationFrame(firstFrame) }
   }, [])
 
   const newTask = () => {
