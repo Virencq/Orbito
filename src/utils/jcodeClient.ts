@@ -380,8 +380,8 @@ function projectDelegation(mode: 'automatic' | 'swarm') {
     'For workspace discovery, list or search directories first. Read only individual files. If access is denied, do not retry the same operation or elevate permissions. Continue with accessible files and report the skipped path and any resulting gaps.',
     'When delegating, use only exposed swarm actions and permissions. As root, check the current swarm roster once if supported. Reassign suitable idle workers in this project before spawning. Never infer availability from history or use unrelated sessions.',
     'Plan briefly; inspect only enough to identify independent lanes, then dispatch workers immediately before reading their assigned files yourself. Give each worker a distinct named task with a concrete deliverable. For reviews, split evidence by scope. Preserve read-only constraints. Do not publish or edit without authorization.',
-    'For uncovered tasks dispatch workers immediately using one spawn call per worker. Example: {"action":"spawn","label":"Finance review","tasks":["Reconcile statements","Report discrepancies"],"prompt":"Read only; cite evidence."}. Follow the exposed runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself; do not duplicate their investigations.',
-    'If a spawn fails due to a schema error, retry once with corrected arguments (tasks is optional if the runtime allows). If delegation is unavailable, report the exact reason and continue authorized work yourself. Use one swarm await_members request per batch of actual active worker IDs when supported, mode all, not repeated status polling. Integrate results and verify conflicts.',
+    'For uncovered tasks dispatch workers immediately using one spawn call per worker. Start with at most two simultaneous specialist workers; do not spawn further workers until a slot is free. Example: {"action":"spawn","label":"Finance review","tasks":["Reconcile statements","Report discrepancies"],"prompt":"Read only; cite evidence."}. Follow the exposed runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself; do not duplicate their investigations.',
+    'If a spawn fails due to a schema error, retry once with corrected arguments (tasks is optional if the runtime allows). If the runtime does not expose native delegation, do not simulate workers with shell/background tasks. If delegation is unavailable, report the exact reason and continue authorized work yourself. Use one swarm await_members request per batch of actual active worker IDs when supported, mode all, not repeated status polling. Integrate results and verify conflicts.',
     'For an assigned project objective, execute authorized actionable steps, verify deliverables and continue within the current turn while independent work remains. Do not stop at a menu of routine next steps. Ask only for material ambiguity, missing access, permission or an owner decision. Never expand scope, grant permissions, or make external commitments without authorization. For open-ended management goals, complete a bounded useful work cycle and report outstanding work.',
   ].join(' ')
 }
@@ -389,7 +389,7 @@ function projectDelegation(mode: 'automatic' | 'swarm') {
 const taskGuidance = [
   'For background operations use bg action="list" status_filter="running" session_only=true to identify the intended live task. Use its exact task_id for wait or cancel. Keep worker IDs separate.',
   'If multiple tasks match, resolve by purpose or ask. Never guess or default to latest. Cancel only when needed, one task_id per cancel call, never task_ids. Recheck remaining targets before cancelling.',
-  'After a shell or file operation hangs, retry only once with a materially different method. On Windows prefer PowerShell over Bash for Windows paths; test local and network paths separately. For Office/PDF files stage a read-only local copy once if needed, then use an available native parser; never pass raw binary to the model. If parsing still fails, record the file and blocker and continue independent work. Preserve MCP credentials; diagnose before reconnecting. Checkpoint verified work before ending a bounded cycle. Never automatically replay uncertain writes.',
+  'After a shell or file operation hangs, retry only once with a materially different method. Count failures by underlying operation and target, not tool name; switching shells or wrappers does not reset the retry budget. After two failures checkpoint the blocker and move to independent work. On Windows prefer PowerShell over Bash for Windows paths; test local and network paths separately. For Office/PDF files stage a read-only local copy once if needed, then use an available native parser; never pass raw binary to the model. If parsing still fails, record the file and blocker and continue independent work. Preserve MCP credentials; diagnose before reconnecting. Checkpoint verified work before ending a bounded cycle. Never automatically replay uncertain writes.',
   'Never retry a missing ID or assume success. Check available results once and report any unconfirmed outcome. Supply integer arguments as JSON numbers (100), never strings ("100").',
 ].join(' ')
 
@@ -421,7 +421,10 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   }
 
   const projectContext = duplicateProjectContext(text)
-  const smartContext = !options.directInput && smartPromptEnabled() ? resolveSmartPrompt(text) : ''
+  const smartEnabled = !options.directInput && smartPromptEnabled()
+  const smartContext = smartEnabled ? resolveSmartPrompt(text) : ''
+  const windowsWorkspace = smartEnabled && /^[a-z]:[\\\\/]|^\\\\\\\\/i.test(options.workspaceDir ?? '')
+    ? 'Windows workspace: prefer PowerShell and native document parsers. For slow or remote files, stage one read-only local copy before parsing; never feed binary data to the model. Resume from saved registers and checkpoints when requested.' : ''
   const promptSections = [
     options.directInput ? '' : 'ORBITO COMMUNICATION STYLE — Keep user-facing responses concise and outcome-oriented. Do not narrate private reasoning, repeat plans, or announce every tool operation. Execute straightforward tasks directly. Use brief progress updates only at meaningful milestones, when a decision is needed, or when blocked. Keep tool activity visible through the activity UI. On completion, summarize results, changed files, verification performed, and unresolved issues. Explain errors clearly; never claim unverified success.',
     globalInstructions
@@ -430,6 +433,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
     options.systemPrompt?.trim() || '',
     projectContext,
     smartContext ? 'LOCAL INTENT HINT (user request remains authoritative): ' + smartContext : '',
+    windowsWorkspace,
     !options.directInput || options.executionMode || projectContext ? taskGuidance : '',
     options.executionMode ? projectDelegation(options.executionMode) : '',
     text,
