@@ -1,3 +1,4 @@
+import { smartPromptEnabled, setSmartPromptEnabled } from '../../utils/smartPrompt'
 import { TextSizeSetting } from './TextSizeSetting'
 import { useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
@@ -257,6 +258,7 @@ function JCodeRuntimeSettings() {
 export function SettingsModal({ onClose, initialTab = 'provider', open = true }: SettingsModalProps) {
   const { theme, setTheme, colorScheme, setColorScheme, locale, setLocale } = useAppStore()
   const [activeTab, setActiveTab] = useState(initialTab)
+  const [smartPrompt, setSmartPrompt] = useState(smartPromptEnabled)
 
   // The modal is rendered through a portal, so hiding its parent in App.tsx
   // does not hide this overlay. Keep hooks warm but remove the portal when closed.
@@ -277,6 +279,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
             {[
               { id: 'provider', icon: Cpu, label: 'JCode Runtime' },
               { id: 'instructions', icon: FileText, label: 'Global Instructions' },
+              { id: 'smartprompt', icon: Sparkles, label: 'Smart Prompt' },
               { id: 'voice', icon: Mic, label: 'Voice Input' },
               { id: 'mcp', icon: Server, label: 'MCP Servers' },
               { id: 'skills', icon: Sparkles, label: 'Skills' },
@@ -325,6 +328,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
               <h3 className="text-xl font-semibold text-text tracking-[-0.02em]">
                 {activeTab === 'provider' && 'JCode Runtime'}
               {activeTab === 'instructions' && 'Global Instructions'}
+               {activeTab === 'smartprompt' && 'Smart Prompt Resolution'}
               {activeTab === 'voice' && 'Voice Input'}
               {activeTab === 'mcp' && 'MCP Servers'}
               {activeTab === 'skills' && 'Skills'}
@@ -346,6 +350,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
           <div className="flex-1 overflow-hidden">
             {activeTab === 'provider' && <JCodeRuntimeSettings />}
             {activeTab === 'instructions' && <GlobalInstructionsSettings />}
+             {activeTab === 'smartprompt' && <div className="p-8 space-y-4"><label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={smartPrompt} onChange={e => { setSmartPromptEnabled(e.target.checked); setSmartPrompt(e.target.checked) }} /> Enable Smart Prompt Resolution</label><p className="text-sm text-text-secondary">Resolve short local and project commands using deterministic rules. No extra AI calls. Disable to remove all smart intent hints. Original prompts and JCode approvals are preserved.</p><p className="text-xs text-text-secondary">Example: jcode version → inspect installed CLI, not GitHub releases.</p></div>}
             {activeTab === 'voice' && <ScrollShadow className="h-full px-8 py-7"><VoiceInputSettings /></ScrollShadow>}
 
             {activeTab === 'library' && (

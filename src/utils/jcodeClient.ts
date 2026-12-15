@@ -400,6 +400,8 @@ function duplicateProjectContext(text: string) {
   return 'For duplicate project cards in Orbito, direct the user to Projects → Merge duplicates to review the originals and merge selected imports. Do not search or modify filesystem folders or MCP servers for app records. If the target is unclear, clarify before using tools.'
 }
 
+import { smartPromptEnabled, resolveSmartPrompt } from './smartPrompt'
+
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<{ text: string; error?: string }> {
   // Centralize global instruction injection so every JCode prompt path uses the
   // same saved file (chat, Code, and scheduled/background prompts).
@@ -419,6 +421,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   }
 
   const projectContext = duplicateProjectContext(text)
+  const smartContext = !options.directInput && smartPromptEnabled() ? resolveSmartPrompt(text) : ''
   const promptSections = [
     options.directInput ? '' : 'ORBITO COMMUNICATION STYLE — Keep user-facing responses concise and outcome-oriented. Do not narrate private reasoning, repeat plans, or announce every tool operation. Execute straightforward tasks directly. Use brief progress updates only at meaningful milestones, when a decision is needed, or when blocked. Keep tool activity visible through the activity UI. On completion, summarize results, changed files, verification performed, and unresolved issues. Explain errors clearly; never claim unverified success.',
     globalInstructions
@@ -426,6 +429,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       : '',
     options.systemPrompt?.trim() || '',
     projectContext,
+    smartContext ? 'LOCAL INTENT HINT (user request remains authoritative): ' + smartContext : '',
     !options.directInput || options.executionMode || projectContext ? taskGuidance : '',
     options.executionMode ? projectDelegation(options.executionMode) : '',
     text,
