@@ -9,7 +9,8 @@ interface TextPartViewProps {
 export function TextPartView({ text, isStreaming = false }: TextPartViewProps) {
   if (!text) return null
 
-  const isDocument = shouldUseDocumentLayout(text)
+  // Streaming uses plain text; defer full-document layout classification.
+  const isDocument = !isStreaming && shouldUseDocumentLayout(text)
 
   return (
     <div className={isDocument ? '' : 'min-w-0'}>
