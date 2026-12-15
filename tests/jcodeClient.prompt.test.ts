@@ -11,6 +11,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
 
 describe('JCode prompt event lifecycle', () => {
   beforeEach(() => {
+    vi.resetModules()
     listenMock.mockReset()
     invokeMock.mockReset()
     unlistenMock.mockReset()
@@ -28,7 +29,7 @@ describe('JCode prompt event lifecycle', () => {
     expect(invokeMock).not.toHaveBeenCalledWith('jcode_prompt', expect.anything())
   })
 
-  it('subscribes before prompting and releases the listener after completion', async () => {
+  it('subscribes before prompting and retains the shared listener after completion', async () => {
     const order: string[] = []
     let handler: ((event: any) => void) | undefined
     listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {
@@ -43,9 +44,10 @@ describe('JCode prompt event lifecycle', () => {
       handler?.({
         payload: {
           sessionId: 'acp-session',
-          event: { result: { stopReason: 'end_turn' } },
+          event: { id: 42, result: { stopReason: 'end_turn' } },
         },
       })
+      return 42
     })
 
     const { prompt } = await import('../src/utils/jcodeClient')
@@ -57,7 +59,7 @@ describe('JCode prompt event lifecycle', () => {
     expect(dispatched.prompt).toContain('ORBITO COMMUNICATION STYLE')
     expect(dispatched.prompt).toContain('Keep user-facing responses concise and outcome-oriented')
     expect(dispatched.prompt).toContain('hello')
-    expect(unlistenMock).toHaveBeenCalledTimes(1)
+    expect(unlistenMock).not.toHaveBeenCalled()
   })
 
   it('requests native cancellation and closes a dispatched session on abort', async () => {
@@ -96,9 +98,10 @@ describe('JCode prompt event lifecycle', () => {
       handler?.({
         payload: {
           sessionId: 'acp-session',
-          event: { result: { stopReason: 'end_turn' } },
+          event: { id: 42, result: { stopReason: 'end_turn' } },
         },
       })
+      return 42
     })
 
     const { prompt } = await import('../src/utils/jcodeClient')
@@ -127,6 +130,7 @@ describe('JCode prompt event lifecycle', () => {
           event: { method: 'session/closed' },
         },
       })
+      return 42
     })
 
     const { prompt } = await import('../src/utils/jcodeClient')
@@ -134,13 +138,14 @@ describe('JCode prompt event lifecycle', () => {
       text: '',
       error: 'JCode ACP session closed before the prompt completed.',
     })
-    expect(unlistenMock).toHaveBeenCalledTimes(1)
+    expect(unlistenMock).not.toHaveBeenCalled()
   })
 })
 
 
 describe('JCode stream visibility', () => {
   beforeEach(() => {
+    vi.resetModules()
     listenMock.mockReset()
     invokeMock.mockReset()
     unlistenMock.mockReset()
@@ -181,6 +186,7 @@ describe('JCode stream visibility', () => {
 
 describe('transparent JCode requests', () => {
   beforeEach(async () => {
+    vi.resetModules()
     listenMock.mockReset()
     invokeMock.mockReset()
     unlistenMock.mockReset()
@@ -197,8 +203,9 @@ describe('transparent JCode requests', () => {
     invokeMock.mockImplementation(async (command: string) => {
       if (command === 'jcode_read_global_instructions') return { path: '.jcode/AGENTS.md', content: '' }
       if (command === 'jcode_prompt') handler?.({
-        payload: { sessionId: 'native-test', event: { result: { stopReason: 'end_turn' } } },
+        payload: { sessionId: 'native-test', event: { id: 42, result: { stopReason: 'end_turn' } } },
       })
+      return 42
     })
     const { prompt } = await import('../src/utils/jcodeClient')
     await prompt('native-test', 'Explain motors', { directInput: true })
