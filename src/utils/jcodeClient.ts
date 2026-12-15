@@ -486,12 +486,17 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   const abort = () => interrupt('Cancelled')
   try {
     await ensureCompletionRouter()
+    if (stoppingSessions.has(sessionId)) {
+      finish({ text: '', error: 'JCode session is closing after cancellation. Start a new session.' })
+      return completion
+    }
     if (completionHandlers.has(sessionId)) {
       finish({ text: '', error: 'A prompt is already active in this JCode session.' })
       return completion
     }
     registeredHandler = (rpc) => {
-      if (rpc?.error) {
+      if (!dispatched && rpc?.method !== 'session/closed') return
+      if (rpc?.error && !rpc?.method) {
         finish({ text: '', error: String(rpc.error?.message || rpc.error) })
       } else if (rpc?.result?.stopReason) {
         const reason = rpc.result.stopReason
