@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter, State};
 pub struct JCodeEvent { pub session_id: String, pub event: Value }
 
 pub(crate) struct SessionProcess {
+    agent_capability_names: Vec<String>,
     child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
     session_id: String,
@@ -282,6 +283,7 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
     let child = child_guard.0.take().ok_or("JCode ACP process unavailable")?;
     let permission_requests = Arc::new(Mutex::new(HashMap::new()));
     let process = SessionProcess {
+        agent_capability_names: capability_names.iter().map(|name| (*name).to_owned()).collect(),
         child,
         stdin: stdin.clone(),
         session_id: session_id.clone(),
@@ -296,6 +298,13 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
     });
     start_reader(app, session_id.clone(), response_rx, permission_requests, state.clone());
     Ok(session_id)
+}
+
+#[tauri::command]
+pub fn jcode_session_capabilities(state: State<'_, JCodeState>, session_id: String) -> Result<Vec<String>, String> {
+    let sessions = state.0.lock().map_err(|e| e.to_string())?;
+    let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
+    Ok(session.agent_capability_names.clone())
 }
 
 #[tauri::command]

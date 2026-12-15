@@ -638,3 +638,7 @@ export async function fetchSubagentRuns(_limit = 12): Promise<SubagentRunInfo[]>
 export async function saveSubagent(_name: string, _config: unknown) { return { ok: true }; }
 export async function deleteSubagent(_name: string, _projectDir?: string) {}
 export async function cancelSubagentRun(_runId: string) {}
+
+export function getSessionCapabilities(sessionId: string): Promise<string[]> {
+  return invoke<string[]>('jcode_session_capabilities', { sessionId })
+}

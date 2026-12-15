@@ -222,6 +222,7 @@ pub fn run() {
             operations::project_text, operations::restore_project_text, operations::startup_preference,
             jcode_acp::jcode_start_session,
             jcode_acp::jcode_prompt,
+            jcode_acp::jcode_session_capabilities,
             jcode_acp::jcode_permission_response,
             jcode_acp::jcode_cancel,
             jcode_acp::jcode_close_session,
