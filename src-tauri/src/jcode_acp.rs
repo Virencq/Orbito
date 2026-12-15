@@ -298,7 +298,7 @@ pub fn jcode_prompt(
     permission_rules: Option<Value>,
     workspace_roots: Option<Value>,
     web_search_config: Option<Value>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let (stdin, native_session_id, request_id) = {
         let sessions = state.0.lock().map_err(|e| e.to_string())?;
         let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
@@ -337,7 +337,7 @@ pub fn jcode_prompt(
     // ACP is streamed: return immediately after the request is written.
     // The background reader forwards session/update chunks and the final
     // session/prompt response to the frontend through jcode://event.
-    Ok(())
+    Ok(request_id)
 }
 
 #[tauri::command]

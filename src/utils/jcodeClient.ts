@@ -463,6 +463,8 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   let registeredHandler: CompletionHandler | undefined
   let settled = false
   let dispatched = false
+  let nativeRequestId: number | undefined
+  const earlyResponses = new Map<number, any>()
   let deadline: ReturnType<typeof setTimeout> | undefined
   let resolveCompletion!: (result: { text: string; error?: string }) => void
   const completion = new Promise<{ text: string; error?: string }>((resolve) => {
@@ -496,6 +498,14 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
     }
     registeredHandler = (rpc) => {
       if (!dispatched && rpc?.method !== 'session/closed') return
+      if (!rpc?.method) {
+        if (typeof rpc?.id !== 'number') return
+        if (nativeRequestId === undefined) {
+          if (earlyResponses.size < 64) earlyResponses.set(rpc.id, rpc)
+          return
+        }
+        if (rpc.id !== nativeRequestId) return
+      }
       if (rpc?.error && !rpc?.method) {
         finish({ text: '', error: String(rpc.error?.message || rpc.error) })
       } else if (rpc?.result?.stopReason) {
@@ -524,7 +534,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       deadline = setTimeout(() => interrupt('JCode execution deadline reached. Work may be partial; inspect saved files before resuming. Cancellation requested.'), timeout)
     }
     dispatched = true
-    void invoke('jcode_prompt', {
+    void invoke<number>('jcode_prompt', {
       sessionId,
       prompt: finalPrompt,
       ...(options.images?.length ? { images: options.images } : {}),
@@ -532,7 +542,11 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       ...(options.permissionRules !== undefined ? { permissionRules: options.permissionRules } : {}),
       ...(options.workspaceRoots !== undefined ? { workspaceRoots: options.workspaceRoots } : {}),
       ...(options.webSearchConfig !== undefined ? { webSearchConfig: options.webSearchConfig } : {}),
-    }).then(() => {
+    }).then((requestId) => {
+      nativeRequestId = requestId
+      const early = earlyResponses.get(requestId)
+      earlyResponses.clear()
+      if (!settled && early) registeredHandler?.(early)
       recordPerformance('prompt.acp-dispatch.accepted', {
         dispatchInvokeMs: elapsedPerformanceMs(dispatchStartedAt),
       })
