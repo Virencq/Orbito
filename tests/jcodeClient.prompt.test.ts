@@ -86,6 +86,36 @@ describe('JCode prompt event lifecycle', () => {
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_close_session', { sessionId: 'deadline-test' }))
   })
 
+  it('leaves interactive project work running beyond the scheduled deadline when disabled', async () => {
+    vi.useFakeTimers()
+    try {
+      let handler: ((event: any) => void) | undefined
+      listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {
+        handler = callback
+        return unlistenMock
+      })
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command === 'jcode_read_global_instructions') return { content: '' }
+        if (command === 'jcode_prompt') return 42
+      })
+      const { prompt } = await import('../src/utils/jcodeClient')
+      const result = prompt('interactive-project', 'work', {
+        executionMode: 'automatic', executionTimeoutMs: 0,
+      })
+      await vi.advanceTimersByTimeAsync(16 * 60_000)
+      expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything())
+      expect(invokeMock).not.toHaveBeenCalledWith('jcode_cancel', { sessionId: 'interactive-project' })
+      expect(invokeMock).not.toHaveBeenCalledWith('jcode_close_session', { sessionId: 'interactive-project' })
+      handler?.({ payload: {
+        sessionId: 'interactive-project',
+        event: { id: 42, result: { stopReason: 'end_turn' } },
+      } })
+      await expect(result).resolves.toEqual({ text: '' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('forwards image attachments to the ACP bridge', async () => {
     let handler: ((event: any) => void) | undefined
     listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {
