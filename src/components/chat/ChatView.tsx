@@ -637,6 +637,9 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           permissionMode: activeAgent?.permissionMode,
           permissionRules: activeAgent?.permissionRules,
           executionMode: activeProject ? (activeProject.swarmMode ?? 'automatic') : undefined,
+          // Foreground project work follows JCode's lifecycle and the user's Stop action.
+          // Scheduled runs retain their existing time budgets.
+          executionTimeoutMs: 0,
           images,
         }
 
