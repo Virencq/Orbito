@@ -397,6 +397,7 @@ import { smartPromptEnabled, resolveSmartPrompt } from './smartPrompt'
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<{ text: string; error?: string }> {
   // Centralize global instruction injection so every JCode prompt path uses the
   // same saved file (chat, Code, and scheduled/background prompts).
+  if (options.signal?.aborted) return { text: '', error: 'Cancelled' }
   let globalInstructions = ''
   const globalInstructionsStartedAt = startPerformanceTimer()
   try {
@@ -578,9 +579,15 @@ export function stopSession(sessionId: string): Promise<void> {
   return operation
 }
 
-export async function deleteSession(sessionId: string) {
+const closingSessions = new Map<string, Promise<void>>()
+export function deleteSession(sessionId: string): Promise<void> {
+  const existing = closingSessions.get(sessionId)
+  if (existing) return existing
   forgetRoster(sessionId)
-  await invoke('jcode_close_session', { sessionId });
+  const closing = invoke<void>('jcode_close_session', { sessionId })
+    .finally(() => closingSessions.delete(sessionId))
+  closingSessions.set(sessionId, closing)
+  return closing
 }
 
 export async function subscribeStream(sessionId: string, handlers: StreamHandlers) {
