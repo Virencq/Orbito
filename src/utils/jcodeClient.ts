@@ -24,7 +24,11 @@ export async function readGlobalInstructions(): Promise<GlobalInstructionsDocume
   const generation = globalInstructionsGeneration
   const load = invoke<GlobalInstructionsDocument>('jcode_read_global_instructions')
     .then((document) => {
-      if (generation !== globalInstructionsGeneration) return readGlobalInstructions()
+      if (generation !== globalInstructionsGeneration) {
+        // Do not await this same in-flight promise after invalidation.
+        if (globalInstructionsLoad === load) globalInstructionsLoad = null
+        return readGlobalInstructions()
+      }
       globalInstructionsCache = { document, loadedAt: Date.now() }
       return document
     })
@@ -490,8 +494,8 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   const abort = () => interrupt('Cancelled')
   try {
     await ensureCompletionRouter()
-    if (stoppingSessions.has(sessionId)) {
-      finish({ text: '', error: 'JCode session is closing after cancellation. Start a new session.' })
+    if (stoppingSessions.has(sessionId) || closingSessions.has(sessionId)) {
+      finish({ text: '', error: 'JCode session is closing. Start a new session.' })
       return completion
     }
     if (completionHandlers.has(sessionId)) {
