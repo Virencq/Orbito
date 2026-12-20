@@ -217,12 +217,14 @@ fn start_reader(
         // Remove and reap a process that exited unexpectedly so later prompts
         // cannot keep targeting a dead ACP session in the registry.
         let exited = sessions.lock().ok().and_then(|mut sessions| sessions.remove(&session_key));
-        if let Some(mut session) = exited {
-            let _ = session.child.wait();
-        }
+        let exit_status = exited.and_then(|mut session| session.child.wait().ok());
+        let reason = match exit_status {
+            Some(status) => format!("JCode ACP process exited: {status}"),
+            None => "JCode ACP process exited".to_string(),
+        };
         let _ = app.emit_to("main", "jcode://event", JCodeEvent {
             session_id: session_key,
-            event: json!({"method":"session/closed","params":{"reason":"JCode ACP process exited"}}),
+            event: json!({"method":"session/closed","params":{"reason":reason}}),
         });
     });
 }
