@@ -146,10 +146,8 @@ async function executeTask(
   const projectInstructions = instructionFiles.map((file) => '### ' + file.name + '\n' + file.content)
   const session = await JCode.createSession(task.workspaceDir)
   activeProjectRunSessions.set(task.id, session.id)
-  const cancel = () => {
-    void JCode.abortSession(session.id).catch(() => {})
-  }
-  controller.signal.addEventListener('abort', cancel)
+  // JCode.prompt owns cancellation once dispatched; before dispatch the signal
+  // checks and finally cleanup are sufficient. Do not send duplicate ACP cancels.
   let output = ''
   const limit = policy(task.projectId).tools
   const calls = new Set<string>()
@@ -186,7 +184,6 @@ async function executeTask(
     if (result.error) throw new Error(result.error)
     return output || result.text || ''
   } finally {
-    controller.signal.removeEventListener('abort', cancel)
     unsubscribe()
     endRunRoster(task.id, session.id)
     activeProjectRunSessions.delete(task.id)
