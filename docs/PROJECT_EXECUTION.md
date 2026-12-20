@@ -42,3 +42,18 @@ Backup exports selected groups into an authenticated encrypted .orbito file. Use
 4. Protect a disposable file with unsaved-to-Git changes. Edit it, restore a checkpoint and verify the pre-restore version is available.
 5. Export a test workspace and import into a separate test profile. Verify Code and Cowork separation, duplicate handling, disabled schedules and wrong-password rejection.
 6. Compare installed Windows application startup, project switching and first visible text with the same JCode model and prompt. The System tab shows local timings, not comparative CLI benchmarks.
+
+
+### Native JCode swarm smoke test (Windows)
+
+Start a new chat in a disposable project with the existing JCode provider and model. In Settings → Provider, model and reasoning, check whether JCode has a configured swarm model override. Orbito does not rewrite it or fall back to a different provider. Saving a new model or effort retires only an unused prewarmed ACP session, not a running conversation.
+
+Send this low-cost prompt:
+
+> Use three independent native JCode workers in parallel. Give Finance, Purchase and HR separate named worker lanes. Finance computes 17 + 25, Purchase computes 8 × 9, HR computes 100 − 37. No file edits or external tools are needed. Await all three verified reports and consolidate them, including worker identities. If any worker fails or returns no report, identify that lane; do not silently substitute a coordinator result.
+
+Expect three distinct native worker session IDs and results 42, 72 and 63. A single spawn containing three todo items is one worker, not three workers. The roster and runtime notices continue to update while the ACP connection stays open, even between coordinator turns. Worker status reflects native events, not verification that its report is correct. Late activity outside a turn is a bounded in-memory snapshot, not a persisted conversation message.
+
+If a scheduled coordinator finishes while a worker is still running or requiring action, Orbito preserves the partial report, pauses for review and does not certify completion or blindly retry. Closing an ACP session gives the native close request a short acknowledgement grace, then terminates the client process if necessary. Worker cleanup inside the JCode daemon remains native.
+
+If a worker still fails, compare the same smoke test in the installed JCode CLI using the same working directory and provider/model. Record `jcode --version`, the worker IDs, native stop reasons and any relevant runtime notices. On ACP startup or stream failure, Orbito includes coarse stderr indicators and exit status when available; no raw stderr is stored. These indicators are diagnostic hints, not a confirmed cause. Inspect JCode's own diagnostics locally if the worker fails in CLI too. Do not reset provider credentials to troubleshoot this test.

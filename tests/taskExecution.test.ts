@@ -109,3 +109,21 @@ it('registers an explicit persistent run only once and retains its runtime snaps
   expect(first).toMatchObject({ runUntilComplete: true, swarmMode: 'swarm', agentRuntime: input.agentRuntime })
   expect(jc.prompt).not.toHaveBeenCalled()
 })
+
+
+it('retains partial findings and pauses when a coordinator yields while native workers are still active', async () => {
+  useTaskStore.setState({ tasks: [{ ...run('a', '/one'), verification: { check: 'answer.md', contains: 'passed' } }] })
+  vi.mocked(jc.subscribeStream).mockImplementationOnce(async (_root, handlers) => {
+    handlers.onSubagent?.({ sessionId: 'child', title: 'Finance', state: { state: 'running' } })
+    return () => {}
+  })
+  vi.mocked(jc.prompt).mockResolvedValue({ text: 'partial findings\nORBITO_PROJECT_STATE: COMPLETE' })
+  await store().triggerRun('a')
+  expect(store().tasks[0]).toMatchObject({ enabled: false, lastStatus: 'waiting_for_approval', reviewRequired: false,
+    lastProgress: expect.stringContaining('completion is unconfirmed') })
+  expect(store().outputs.a[0].content).toContain('partial findings')
+  expect(store().outputs.a[0].content).toContain('completion is unconfirmed')
+  expect(invoke).not.toHaveBeenCalledWith('project_text', { root: '/one', file: 'answer.md' })
+  await store().tick()
+  expect(jc.prompt).toHaveBeenCalledTimes(1)
+})

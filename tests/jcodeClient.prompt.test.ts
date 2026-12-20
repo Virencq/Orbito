@@ -246,7 +246,9 @@ describe('transparent JCode requests', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0][1].prompt).toContain('Use native JCode swarms')
     expect(calls[0][1].prompt).toContain('Respect permissions')
-    expect(calls[0][1].prompt).not.toContain('one spawn call per worker')
+    expect(calls[0][1].prompt).toContain('one spawn per requested worker')
+    expect(calls[0][1].prompt).toContain('distinct named native lanes')
+    expect(calls[0][1].prompt).toContain('consolidate verified worker reports')
     expect(calls[0][1].prompt).not.toContain('/effort swarm')
     expect(calls[0][1].prompt).toContain('bg action="list" status_filter="running" session_only=true')
     expect(calls[0][1].prompt).toContain('Never retry a missing ID')
@@ -269,6 +271,7 @@ describe('transparent JCode requests', () => {
 })
 
 describe('ACP swarm roster', () => {
+  beforeEach(() => { vi.resetModules(); listenMock.mockReset() })
   it('routes actual child session updates separately from assistant text', async () => {
     let callback: ((event: any) => void) | undefined
     listenMock.mockImplementation(async (_name: string, handler: (event: any) => void) => {
@@ -311,6 +314,7 @@ describe('prepared project sessions', () => {
 })
 
 describe('ACP runtime notices', () => {
+  beforeEach(() => { vi.resetModules(); listenMock.mockReset() })
   it('routes a background notice to activity, not assistant answer text', async () => {
     let callback: ((event: any) => void) | undefined
     listenMock.mockImplementation(async (_name: string, handler: (event: any) => void) => {
@@ -325,5 +329,112 @@ describe('ACP runtime notices', () => {
     callback?.({ payload: { sessionId: 'root', event: { method: 'session/update', params: { sessionId: 'root', update } } } })
     expect(onNotice).toHaveBeenCalledWith(update)
     expect(onText).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('session-scoped native activity', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    listenMock.mockReset()
+    invokeMock.mockReset()
+    unlistenMock.mockReset()
+  })
+
+  it('uses one listener, ignores unrelated RPC completions and retains worker status/reports after the reply', async () => {
+    let callback!: (event: any) => void
+    listenMock.mockImplementation(async (_name: string, handler: (event: any) => void) => {
+      callback = handler
+      return unlistenMock
+    })
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { content: '' }
+      if (command === 'jcode_prompt') return 42
+    })
+    const client = await import('../src/utils/jcodeClient')
+    const { useNativeRosters } = await import('../src/utils/swarmRoster')
+    const onText = vi.fn()
+    const onSubagent = vi.fn()
+    const unsubscribe = await client.subscribeStream('root', { onText, onSubagent })
+    const response = client.prompt('root', 'Review three independent lanes')
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+    const send = (event: any, root = 'root') => callback({ payload: { sessionId: root, event } })
+    const update = (body: any, sessionId = 'root', root = 'root') => send({ method: 'session/update', params: { sessionId, update: body } }, root)
+    update({ sessionUpdate: 'subagent_update', sessionId: 'finance', title: 'Finance', state: { state: 'running' } })
+    update({ sessionUpdate: 'subagent_update', sessionId: 'purchase', title: 'Purchase', state: { state: 'running' } })
+    update({ sessionUpdate: 'subagent_update', sessionId: 'hr', title: 'HR', state: { state: 'running' } })
+    send({ id: 99, result: { stopReason: 'end_turn' } })
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Coordinator result' } })
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child must not enter coordinator chat' } }, 'finance')
+    expect(onText.mock.calls).toEqual([['jcode-text', 'Coordinator result']])
+    expect(onSubagent).toHaveBeenCalledTimes(3)
+    expect(useNativeRosters.getState().root.workers).toHaveLength(3)
+    send({ id: 42, result: { stopReason: 'end_turn' } })
+    await expect(response).resolves.toEqual({ text: '' })
+    unsubscribe()
+    // Native idle drain continues after the foreground response/subscription.
+    update({ sessionUpdate: 'subagent_update', sessionId: 'finance', state: { state: 'idle', stopReason: 'end_turn' } })
+    update({ sessionUpdate: 'subagent_update', sessionId: 'purchase', state: { state: 'idle', stopReason: 'error' } })
+    update({ sessionUpdate: 'notice', title: 'Message from Finance', description: 'Verified report available' })
+    update({ sessionUpdate: 'notice', title: 'Message from Finance', description: 'Verified report available' })
+    update({ sessionUpdate: 'subagent_update', sessionId: 'another', title: 'Other project', state: { state: 'running' } }, 'other', 'other')
+    expect(onSubagent).toHaveBeenCalledTimes(3)
+    const roster = useNativeRosters.getState().root
+    expect(roster.workers.map(worker => [worker.name, worker.state.status])).toEqual([
+      ['Finance', 'completed'], ['Purchase', 'error'], ['HR', 'running'],
+    ])
+    expect(roster.notices).toHaveLength(1)
+    expect(roster.notices[0].result).toBe('Verified report available')
+    expect(useNativeRosters.getState().other.workers).toHaveLength(1)
+    send({ method: 'session/closed', params: { reason: 'JCode ACP stream ended (exit code: 1)' } })
+    expect(useNativeRosters.getState().root.connected).toBe(false)
+    expect(useNativeRosters.getState().root.workers[2].state.status).toBe('running')
+    expect(useNativeRosters.getState().root.notices.at(-1)?.result).toContain('exit code: 1')
+    await client.deleteSession('root')
+    expect(useNativeRosters.getState().root).toBeUndefined()
+    expect(useNativeRosters.getState().other).toBeDefined()
+    expect(listenMock).toHaveBeenCalledTimes(1)
+    expect(unlistenMock).not.toHaveBeenCalled()
+  })
+
+  it('reports native limits and closure details rather than asserting successful completion', async () => {
+    let callback!: (event: any) => void
+    listenMock.mockImplementation(async (_name: string, handler: (event: any) => void) => {
+      callback = handler
+      return unlistenMock
+    })
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { content: '' }
+      if (command === 'jcode_prompt') return 42
+    })
+    const { prompt } = await import('../src/utils/jcodeClient')
+    const response = prompt('root', 'Work')
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+    callback({ payload: { sessionId: 'root', event: { id: 42, result: { stopReason: 'max_tokens' } } } })
+    await expect(response).resolves.toMatchObject({ error: expect.stringContaining('max_tokens') })
+    invokeMock.mockClear()
+    const next = prompt('root', 'Resume')
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+    callback({ payload: { sessionId: 'root', event: { method: 'session/closed', params: { reason: 'ACP stderr: 50 bytes' } } } })
+    await expect(next).resolves.toMatchObject({ error: expect.stringContaining('ACP stderr: 50 bytes') })
+  })
+
+  it('retires prewarmed sessions after changing the model without closing claimed sessions', async () => {
+    const client = await import('../src/utils/jcodeClient')
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_start_session') return 'old-route'
+      if (command === 'jcode_set_active_model') return { activeModel: 'proxy/new' }
+    })
+    client.prepareProjectSession('project-A', '/project')
+    await client.setActiveModel('proxy', 'new')
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_close_session', { sessionId: 'old-route' }))
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_start_session') return 'new-route'
+      if (command === 'jcode_set_model_effort') return { activeModel: 'proxy/new' }
+    })
+    client.prepareProjectSession('project-B', '/other')
+    expect(await client.takeProjectSession('project-B', '/other')).toEqual({ id: 'new-route' })
+    await client.setModelEffort('proxy', 'new', 'medium')
+    expect(invokeMock).not.toHaveBeenCalledWith('jcode_close_session', { sessionId: 'new-route' })
   })
 })

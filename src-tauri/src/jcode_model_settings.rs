@@ -39,6 +39,10 @@ pub fn jcode_model_catalog() -> Result<Value, String> {
     let config = read_json_object(&config_path)?;
     let active = config.get("model").and_then(Value::as_str).unwrap_or("");
     let active_parts = active.split_once('/');
+    // Read the native swarm override without changing model policy or exposing
+    // provider configuration/credentials. Session-level overrides remain native.
+    let swarm_model = config.get("agents").and_then(|agents| agents.get("swarm_model"))
+        .and_then(Value::as_str).filter(|model| !model.trim().is_empty());
 
     let mut providers = Vec::new();
     let configured = config.get("providers").and_then(Value::as_object);
@@ -90,6 +94,7 @@ pub fn jcode_model_catalog() -> Result<Value, String> {
     let effort_overrides = model_state.get("effort_overrides").cloned().unwrap_or_else(|| json!({}));
     Ok(json!({
         "activeModel": active,
+        "swarmModel": swarm_model,
         "providers": providers,
         "effortOverrides": effort_overrides,
         "configPath": config_path.to_string_lossy(),

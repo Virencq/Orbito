@@ -8,6 +8,7 @@ import { ChatView } from './components/chat'
 import { LeftNav, ResizeHandle } from './components/layout/LeftNav'
 import { SwarmActivityPanel, isNativeSubagent, isSwarmSpawnAttempt } from './components/workspace/SwarmActivityPanel'
 import { useTaskStore } from './stores/taskStore'
+import { useNativeRosters } from './utils/swarmRoster'
 
 // Keep the primary chat eager, but load secondary workspaces on demand.
 const Operations = lazy(()=>import('./components/workspace/Operations'))
@@ -82,9 +83,13 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
     const parts = stream ? stream.parts : latest?.info.role === 'assistant' ? latest.parts : []
     return parts.filter((part): part is ToolPart => part.type === 'tool' && (isNativeSubagent(part) || isSwarmSpawnAttempt(part) || part.tool === 'jcode_notice'))
   }))
-  const workers = swarmParts.filter(isNativeSubagent)
+  const root = useAppStore((s) => s.sessions.find(session => session.id === sessionId)?.piId)
+  const roster = useNativeRosters(s => root ? s[root] : undefined)
+  // Prefer actual process-scoped snapshots, including late idle updates.
+  // Saved turn parts are historical only when the process is no longer observed.
+  const workers = roster?.workers.length ? roster.workers : swarmParts.filter(isNativeSubagent)
   const attempts = swarmParts.filter(isSwarmSpawnAttempt)
-  const notices = swarmParts.filter((part) => part.tool === 'jcode_notice')
+  const notices = roster?.notices.length ? roster.notices : swarmParts.filter((part) => part.tool === 'jcode_notice')
   const hasPreviousTurn = useAppStore((s) => !!sessionId && (s.sessionMessages[sessionId] ?? []).some((message) => message.info.role === 'assistant'))
   const tasks = useTaskStore((s) => s.tasks)
   const projects = useWorkspaceStore((s) => s.projects)
@@ -163,7 +168,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
         <button onClick={onClose} className="h-7 w-7 shrink-0 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary" title="Close panel"><X size={16}/></button>
       </div>
 
-      {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} workers={workers} attempts={attempts} notices={notices} hasPreviousTurn={hasPreviousTurn} />}
+      {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} chatRosterLive={!!roster?.connected && !!roster.workers.length} workers={workers} attempts={attempts} notices={notices} hasPreviousTurn={hasPreviousTurn} />}
       {project && <div className="px-3 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2"><span className="text-sm text-text-secondary">Swarm mode</span><select aria-label="Project swarm mode" className="max-w-full text-sm bg-surface-secondary border border-border rounded-md px-2 py-1" value={project.swarmMode ?? 'automatic'} onChange={(e) => { const swarmMode = e.target.value as 'automatic' | 'swarm'; if (codeMode) updateCodeProject(project.id, { swarmMode }); else updateProject(project.id, { swarmMode }) }}><option value="automatic">Automatic</option><option value="swarm">Request workers</option></select></div>}
       <section className="border-b border-border">
         <div className="px-3 py-2.5 flex items-center justify-between gap-2">

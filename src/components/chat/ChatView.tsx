@@ -180,8 +180,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
 
   const subscribeStream = useCallback(async (jcodeSessionId: string, sid: string) => {
     streamUnsubsRef.current.get(jcodeSessionId)?.()
-    let unsubscribe = () => {}
-    unsubscribe = await JCode.subscribeStream(jcodeSessionId, {
+    const unsubscribe = await JCode.subscribeStream(jcodeSessionId, {
       onText: (partPid, delta) => {
         if (!delta || !useAppStore.getState().streamingMessage[sid]) return
         const timing = promptTimingsRef.current.get(sid)
@@ -286,11 +285,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         if (status.type === 'compacting' || status.type === 'compacted') {
           setContextStatus(status)
         }
-      },
-      onDone: () => {
-        flushPendingText(sid)
-        unsubscribe()
-        streamUnsubsRef.current.delete(jcodeSessionId)
       },
     })
     streamUnsubsRef.current.set(jcodeSessionId, unsubscribe)
@@ -564,7 +558,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             pid = ks.id
             useAppStore.getState().setSessionPiId(sid, pid)
           } catch (error) {
-            setError(t('chat.errors.sessionFailed'))
+            setError(t('chat.errors.sessionFailed') + ': ' + (error instanceof Error ? error.message : String(error)))
             usePetStore.getState().onError()
             return
           }

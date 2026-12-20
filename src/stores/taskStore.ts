@@ -1,7 +1,7 @@
 import { conflict, history, outcome, policy, recover, useOperations } from '../utils/operations'
 import { lead, prepareConnectors, projectContext, projectInstructions, protect, verify } from '../utils/projectOperations'
 import { getDatabase, setSetting } from '../utils/database'
-import { endRunRoster, reportRunWorker } from '../utils/swarmRoster'
+import { endRunRoster, reportRunWorker, unfinishedWorkerCount, useRunRosters } from '../utils/swarmRoster'
 import { create } from 'zustand'
 import type { ScheduledTask, TaskExecution, TaskSchedule, TaskDelivery, TaskAgentRuntime } from '../types/task'
 import { nextScheduledRunAt } from '../types/task'
@@ -138,7 +138,7 @@ async function executeTask(
   usage: { tools: number; tokens: number | null },
   context: string[] = [],
   onApproval?: (request: any, sessionId: string) => void,
-): Promise<string> {
+): Promise<{ content: string; swarmBlocker?: string }> {
   await prepareConnectors(task)
   await protect(task.projectId, task.workspaceDir)
   controller.signal.throwIfAborted()
@@ -168,7 +168,7 @@ async function executeTask(
       onText: (_partId, delta) => {
         output += delta
       },
-      onSubagent: task.runUntilComplete || task.projectId ? (update) => reportRunWorker(task.id, session.id, update) : undefined,
+      onSubagent: (update) => reportRunWorker(task.id, session.id, update),
       onToolApproval: (request) => onApproval?.(request, session.id),
     })
 
@@ -182,7 +182,12 @@ async function executeTask(
     })
     controller.signal.throwIfAborted()
     if (result.error) throw new Error(result.error)
-    return output || result.text || ''
+    const workers = useRunRosters.getState()[task.id]?.workers ?? []
+    const unfinished = unfinishedWorkerCount(workers)
+    return {
+      content: output || result.text || '',
+      swarmBlocker: unfinished ? `JCode coordinator ended with ${unfinished} worker(s) still running or requiring action. Review partial results before resuming; completion is unconfirmed.` : undefined,
+    }
   } finally {
     unsubscribe()
     endRunRoster(task.id, session.id)
@@ -212,7 +217,7 @@ async function deliverToChat(task: ScheduledTask, content: string) {
       },
     ],
   }
-  store.addMessage(sessionId, message)
+  if (!(await store.addMessage(sessionId, message))) throw new Error('Could not persist scheduled report to chat.')
   return sessionId
 }
 
@@ -538,7 +543,7 @@ export const useTaskStore = create<TaskState>()((set, get) => {
           ...priorProjectWork.map((t) => outcome(t).progress || t.slice(-1200)),
           ...linkedTaskWork.map((t) => t.slice(-2000)),
         ].filter(Boolean)
-        const content = await executeTask(current, controller, usage, context, (request, sessionId) => {
+        const execution = await executeTask(current, controller, usage, context, (request, sessionId) => {
           if (controller.signal.aborted) return
           const requestId = String(request?.requestId ?? request?.id ?? request?.toolCallId ?? '')
           if (!requestId) return
@@ -557,9 +562,12 @@ export const useTaskStore = create<TaskState>()((set, get) => {
           )
           persist(waiting, get().outputs)
         })
+        const content = execution.swarmBlocker
+          ? [execution.content, execution.swarmBlocker].filter(Boolean).join('\n\n')
+          : execution.content
         report = content
         const result = outcome(content)
-        const review = current.runUntilComplete && result.state === 'COMPLETE' ? await verify(current) : ''
+        const review = execution.swarmBlocker || (current.runUntilComplete && result.state === 'COMPLETE' ? await verify(current) : '')
         controller.signal.throwIfAborted()
         const finished = Date.now()
         const storedContent =
@@ -575,6 +583,15 @@ export const useTaskStore = create<TaskState>()((set, get) => {
 
         tasks = get().tasks.map((task) => {
           if (task.id !== id) return task
+          if (execution.swarmBlocker && task.enabled) return {
+            ...task,
+            reviewRequired: false,
+            lastStatus: 'waiting_for_approval' as const,
+            lastFinishedAt: finished,
+            enabled: false,
+            nextRunAt: null,
+            lastProgress: execution.swarmBlocker,
+          }
           if (task.runUntilComplete) {
             const state = result.state
             if (!task.enabled)

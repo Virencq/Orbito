@@ -151,6 +151,9 @@ export function JCodeModelControls({ compact = false }: JCodeModelControlsProps)
             </label>
           </div>
           {!compact && currentModel && <div className="mt-3 text-[11px] text-text-tertiary">Active default: <span className="font-mono font-semibold text-text-secondary">{currentModel}</span>{currentEffort ? <span> · effort {currentEffort}</span> : null}</div>}
+          {!compact && catalog.swarmModel && <div className="mt-1 text-[11px] text-text-tertiary">
+            Configured swarm model: <span className="font-mono text-text-secondary">{catalog.swarmModel}</span>. JCode owns worker model selection; session overrides may differ.
+          </div>}
           {!compact && <div className="mt-3 flex flex-wrap justify-end gap-2">
             <button type="button" onClick={() => void saveEffort()} disabled={savingEffort || !provider || !model.trim()} className="inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[11px] font-semibold text-text-secondary hover:bg-surface-secondary disabled:opacity-50">
               <Cpu size={13} />{savingEffort ? 'Saving…' : 'Save reasoning'}

@@ -54,3 +54,18 @@ it('shows only confirmed workers for the selected background run and clears them
   expect(view.queryByTitle('seo-1')).toBeNull()
   act(() => endRunRoster('other', 'other-root'))
 })
+
+
+it('shows confirmed native activity when the coordinator is between turns', () => {
+  const worker = workerPart('idle-root', 'chat', 'turn', { sessionId: 'child-live', title: 'Finance', state: { state: 'running' } })
+  const { rerender } = render(<SwarmActivityPanel tasks={[]} workers={[worker]} chatRosterLive />)
+  expect(screen.getByText('1 worker · 1 live')).toBeVisible()
+  expect(screen.getByText('Running', { exact: true })).toBeVisible()
+  rerender(<SwarmActivityPanel tasks={[]} workers={[worker]} chatRosterLive={false} />)
+  expect(screen.getByText('Last seen running')).toBeVisible()
+  const terminal = workerPart('idle-root', 'chat', 'turn', { sessionId: 'child-live', state: { state: 'idle', stopReason: 'error' } })
+  rerender(<SwarmActivityPanel tasks={[]} workers={[terminal]} chatRosterLive />)
+  expect(screen.getByText('Failed')).toBeVisible()
+  expect(screen.getByText('1 needs attention')).toBeVisible()
+  forgetRoster('idle-root')
+})

@@ -1,5 +1,5 @@
 import { readTarget } from './toolPath'
-import { forgetRoster } from './swarmRoster'
+import { forgetRoster, markNativeRosterClosed, reportNativeNotice, reportNativeWorker } from './swarmRoster'
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from './performanceDiagnostics';
@@ -83,7 +83,6 @@ export interface StreamHandlers {
   onMcpToolRequest?: (request: any) => void;
   onStatus?: (status: ContextStatus) => void;
   onUsage?: (tokens:number)=>void;
-  onDone?: () => void;
   onNotice?: (notice: { title: string; description?: string; severity?: string }) => void;
   onSubagent?: (update: { sessionId: string; title?: string | null; description?: string | null; state?: { state?: string; stopReason?: string } }) => void;
 }
@@ -118,32 +117,31 @@ function extractText(value: any): string {
   return ''
 }
 
-function extractUpdate(event: any, handlers: StreamHandlers) {
+function extractUpdate(root: string, event: any, handlers: StreamHandlers) {
   const method = event?.method || '';
   const p = event?.params ?? {};
-
-  if (event?.result?.stopReason) {
-    handlers.onDone?.();
-    return;
-  }
 
   if (method === 'session/update') {
     const update = p.update ?? p;
     const kind = update?.sessionUpdate || update?.type || '';
 
+    // Nested worker roster/notice events belong to the root's activity, but
+    // child answer chunks and tool IDs must not become coordinator output.
+    if (typeof p.sessionId === 'string' && p.sessionId !== root &&
+        kind !== 'subagent_update' && kind !== 'notice') return;
     if (kind === 'usage_update' && typeof update.used === 'number' && Number.isFinite(update.used)) {
       handlers.onUsage?.(update.used)
     } else if (kind === 'notice' && typeof update.title === 'string') {
       handlers.onNotice?.(update);
     } else if (kind === 'subagent_update' && typeof update.sessionId === 'string') {
       handlers.onSubagent?.(update);
-    } else if (kind === 'agent_message_chunk' || kind.includes('text')) {
-      const text = extractText(update);
-      if (text) handlers.onText?.('jcode-text', text);
     } else if (kind === 'agent_thought_chunk' || kind.includes('thought') || kind.includes('reason')) {
       // ACP thought chunks are internal model reasoning, not user-facing progress.
       // Keep them out of the conversation UI; visible activity is represented by tool events.
       return;
+    } else if (kind === 'agent_message_chunk' || kind.includes('text')) {
+      const text = extractText(update);
+      if (text) handlers.onText?.('jcode-text', text);
     } else if (kind === 'tool_call') {
       const id = update.toolCallId || update.id || 'tool-' + Date.now();
       const name = update.title || update.name || update.toolName || 'tool';
@@ -165,8 +163,6 @@ function extractUpdate(event: any, handlers: StreamHandlers) {
       args: p?.arguments || p?.toolCall?.rawInput || p?.toolCall?.content || {},
       reason: p?.reason || p?.description || p?.title,
     });
-  } else if (method === 'session/closed') {
-    handlers.onDone?.();
   }
 }
 
@@ -343,6 +339,7 @@ export interface JCodeModelOption { id: string; name: string }
 export interface JCodeProviderOption { id: string; name: string; models: JCodeModelOption[] }
 export interface JCodeModelCatalog {
   activeModel: string
+  swarmModel?: string | null
   providers: JCodeProviderOption[]
   effortOverrides: Record<string, string>
   configPath: string
@@ -354,11 +351,19 @@ export async function getModelCatalog(): Promise<JCodeModelCatalog> {
 }
 
 export async function setActiveModel(provider: string, model: string): Promise<JCodeModelCatalog> {
-  return invoke<JCodeModelCatalog>('jcode_set_active_model', { provider, model })
+  const catalog = await invoke<JCodeModelCatalog>('jcode_set_active_model', { provider, model })
+  // Prewarmed processes may hold the previous route. Retire only the unused
+  // process; existing conversations/active workers keep their native session.
+  if (prepared) releasePreparedSession(prepared.sid)
+  jcodeProbeCache = null
+  return catalog
 }
 
 export async function setModelEffort(provider: string, model: string, effort: '' | 'low' | 'medium' | 'high'): Promise<JCodeModelCatalog> {
-  return invoke<JCodeModelCatalog>('jcode_set_model_effort', { provider, model, effort })
+  const catalog = await invoke<JCodeModelCatalog>('jcode_set_model_effort', { provider, model, effort })
+  if (prepared) releasePreparedSession(prepared.sid)
+  jcodeProbeCache = null
+  return catalog
 }
 
 export async function waitForServer(..._args: any[]) { return true; }
@@ -377,9 +382,10 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
 
 // Swarm is a JCode TUI effort preset, not an ACP provider effort value.
 function projectDelegation(mode: 'automatic' | 'swarm') {
-  return mode === 'swarm'
-    ? 'Use native JCode swarms for independent work when available. Respect permissions, verify results and report blockers.'
-    : 'Choose native JCode delegation when useful. Respect permissions, verify results and report blockers.'
+  const modeHint = mode === 'swarm'
+    ? 'Use native JCode swarms for independent work when available.'
+    : 'Choose native JCode delegation when useful.'
+  return modeHint + ' Use distinct named native lanes for independent parallel assignments (one spawn per requested worker; group related subtasks within its lane). Keep configured model/provider inheritance. Respect permissions, await and consolidate verified worker reports, and recover only unfinished work. A successful spawn or wait is not a verified result; report missing results and blockers.'
 }
 
 const taskGuidance = [
@@ -449,13 +455,32 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
 
 type CompletionHandler = (rpc: any) => void
 const completionHandlers = new Map<string, CompletionHandler>()
+const streamHandlers = new Map<string, Set<StreamHandlers>>()
 let completionRouterReady: Promise<() => void> | undefined
 
 function ensureCompletionRouter(): Promise<() => void> {
   if (!completionRouterReady) {
     completionRouterReady = listen<any>('jcode://event', ({ payload }) => {
-      if (typeof payload?.sessionId === 'string') {
-        completionHandlers.get(payload.sessionId)?.(payload.event)
+      const root = payload?.sessionId
+      if (typeof root !== 'string') return
+      const rpc = payload.event
+      // Observe session-level updates even without a foreground subscriber.
+      // The same single Tauri listener also completes active prompt requests.
+      const update = rpc?.method === 'session/update' ? rpc.params?.update ?? rpc.params : undefined
+      const kind = update?.sessionUpdate || update?.type
+      if (!closingSessions.has(root)) {
+        if (kind === 'subagent_update' && typeof update.sessionId === 'string') {
+          reportNativeWorker(root, update)
+        } else if (kind === 'notice' && typeof update.title === 'string') {
+          reportNativeNotice(root, update)
+        } else if (rpc?.method === 'session/closed') {
+          markNativeRosterClosed(root, typeof rpc.params?.reason === 'string' ? rpc.params.reason : undefined)
+        }
+      }
+      try {
+        for (const handlers of streamHandlers.get(root) ?? []) extractUpdate(root, rpc, handlers)
+      } finally {
+        completionHandlers.get(root)?.(rpc)
       }
     }).catch((error) => {
       completionRouterReady = undefined
@@ -516,11 +541,12 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
         finish({ text: '', error: String(rpc.error?.message || rpc.error) })
       } else if (rpc?.result?.stopReason) {
         const reason = rpc.result.stopReason
-        finish(reason === 'cancelled' || reason === 'error'
-          ? { text: '', error: 'JCode stopped: ' + reason }
-          : { text: '' })
+        finish(reason === 'end_turn'
+          ? { text: '' }
+          : { text: '', error: 'JCode stopped: ' + reason + '. Output may be partial.' })
       } else if (rpc?.method === 'session/closed') {
-        finish({ text: '', error: 'JCode ACP session closed before the prompt completed.' })
+        const reason = typeof rpc.params?.reason === 'string' ? rpc.params.reason : ''
+        finish({ text: '', error: 'JCode ACP session closed before the prompt completed.' + (reason ? ' ' + reason : '') })
       }
     }
     completionHandlers.set(sessionId, registeredHandler)
@@ -595,13 +621,14 @@ export function deleteSession(sessionId: string): Promise<void> {
 }
 
 export async function subscribeStream(sessionId: string, handlers: StreamHandlers) {
-  const unlisten = await listen<any>('jcode://event', (event) => {
-    const payload = event.payload;
-    if (payload?.sessionId !== sessionId) return;
-    if (payload.event?.method === 'session/closed') forgetRoster(sessionId)
-    extractUpdate(payload.event, handlers);
-  });
-  return () => { unlisten(); };
+  await ensureCompletionRouter()
+  const subscribers = streamHandlers.get(sessionId) ?? new Set<StreamHandlers>()
+  subscribers.add(handlers)
+  streamHandlers.set(sessionId, subscribers)
+  return () => {
+    subscribers.delete(handlers)
+    if (!subscribers.size && streamHandlers.get(sessionId) === subscribers) streamHandlers.delete(sessionId)
+  }
 }
 
 export async function sendMcpToolResponse(_sessionId: string, _requestId: string, _result: unknown, _error?: string) {}

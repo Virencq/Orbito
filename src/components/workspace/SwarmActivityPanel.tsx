@@ -21,6 +21,8 @@ interface SwarmActivityPanelProps {
   tasks: ScheduledTask[]
   /** Real foreground ACP chat activity; not a claim that child agents exist. */
   liveChat?: boolean
+  /** Session-level native connection may remain live between coordinator turns. */
+  chatRosterLive?: boolean
   workers?: ToolPart[]
   attempts?: ToolPart[]
   notices?: ToolPart[]
@@ -39,21 +41,21 @@ function statusLabel(status: ScheduledTask['lastStatus']): string {
 }
 
 /** Lightweight project-run topology. It only renders workers represented by real task records. */
-export function SwarmActivityPanel({ tasks, liveChat = false, workers: chatWorkers = [], attempts = [], notices = [], hasPreviousTurn = false }: SwarmActivityPanelProps) {
+export function SwarmActivityPanel({ tasks, liveChat = false, chatRosterLive = liveChat, workers: chatWorkers = [], attempts = [], notices = [], hasPreviousTurn = false }: SwarmActivityPanelProps) {
   const background = useRunRosters(useShallow(rosters => tasks.flatMap(task => rosters[task.id]?.workers ?? [])))
   const backgroundSet = new Set(background)
   const workers = [...chatWorkers, ...background]
-  const isLive = (worker: ToolPart) => liveChat || backgroundSet.has(worker)
+  const isLive = (worker: ToolPart) => backgroundSet.has(worker) || chatRosterLive
   const active = tasks.filter((task) => task.lastStatus === 'running')
   const queued = tasks.filter((task) => task.lastStatus === 'pending')
   const attention = tasks.filter((task) => task.lastStatus === 'waiting_for_approval' || task.lastStatus === 'failed')
   const delegationSummary = workers.length ? '' : attempts.length ? 'Delegation requested; no native worker identity reported.' : hasPreviousTurn && !liveChat ? 'No native spawn request or worker event recorded for the last reply.' : liveChat ? 'Awaiting native delegation events.' : ''
   const failedAttempts = attempts.filter((attempt) => attempt.state.status === 'error')
   const hasActivity = tasks.length > 0 || liveChat || workers.length > 0 || attempts.length > 0 || notices.length > 0
-  const isActive = liveChat || active.length > 0
   const needsAction = workers.filter((worker) => worker.state.status === 'error' ||
     (worker.args as { rosterState?: string })?.rosterState === 'requires_action')
   const runningWorkers = workers.filter(worker => worker.state.status === 'running' && isLive(worker))
+  const isActive = liveChat || active.length > 0 || runningWorkers.length > 0
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!runningWorkers.length) return
