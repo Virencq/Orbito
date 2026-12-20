@@ -86,7 +86,7 @@ describe('JCode prompt event lifecycle', () => {
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_close_session', { sessionId: 'deadline-test' }))
   })
 
-  it('leaves interactive project work running beyond the scheduled deadline when disabled', async () => {
+  it('leaves interactive project work running beyond the scheduled deadline by default', async () => {
     vi.useFakeTimers()
     try {
       let handler: ((event: any) => void) | undefined
@@ -100,7 +100,7 @@ describe('JCode prompt event lifecycle', () => {
       })
       const { prompt } = await import('../src/utils/jcodeClient')
       const result = prompt('interactive-project', 'work', {
-        executionMode: 'automatic', executionTimeoutMs: 0,
+        executionMode: 'automatic',
       })
       await vi.advanceTimersByTimeAsync(16 * 60_000)
       expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything())
@@ -244,13 +244,9 @@ describe('transparent JCode requests', () => {
     await prompt('native-test', 'Review the project', { executionMode: 'swarm' })
     const calls = invokeMock.mock.calls.filter(([name]) => name === 'jcode_prompt')
     expect(calls).toHaveLength(1)
-    expect(calls[0][1].prompt).toContain('one spawn call per worker')
-    expect(calls[0][1].prompt).toContain('Reassign suitable idle workers')
-    expect(calls[0][1].prompt).toContain('Preserve read-only constraints')
-    expect(calls[0][1].prompt).toContain('tasks is an array of strings')
-    expect(calls[0][1].prompt).toContain('dispatch workers immediately')
-    expect(calls[0][1].prompt).toContain('one swarm await_members request')
-    expect(calls[0][1].prompt).toContain('not repeated status polling')
+    expect(calls[0][1].prompt).toContain('Use native JCode swarms')
+    expect(calls[0][1].prompt).toContain('Respect permissions')
+    expect(calls[0][1].prompt).not.toContain('one spawn call per worker')
     expect(calls[0][1].prompt).not.toContain('/effort swarm')
     expect(calls[0][1].prompt).toContain('bg action="list" status_filter="running" session_only=true')
     expect(calls[0][1].prompt).toContain('Never retry a missing ID')
@@ -261,12 +257,8 @@ describe('transparent JCode requests', () => {
     await prompt('native-test', 'Manage my business operations and verify results', { executionMode: 'automatic' })
     const automatic = invokeMock.mock.calls.filter(([name]) => name === 'jcode_prompt')
     expect(automatic).toHaveLength(1)
-    expect(automatic[0][1].prompt).toContain('Do not wait for the user to request delegation')
-    expect(automatic[0][1].prompt).toContain('before reading their assigned files yourself')
-    expect(automatic[0][1].prompt).toContain('"action":"spawn"')
-    expect(automatic[0][1].prompt).toContain('retry once with corrected arguments')
-    expect(automatic[0][1].prompt).toContain('Do not stop at a menu of routine next steps')
-    expect(automatic[0][1].prompt).toContain('Never expand scope')
+    expect(automatic[0][1].prompt).toContain('Choose native JCode delegation when useful')
+    expect(automatic[0][1].prompt).not.toContain('"action":"spawn"')
     invokeMock.mockClear()
     await prompt('native-test', 'I have duplicate projects under projects', { directInput: true })
     const request = invokeMock.mock.calls.find(([name]) => name === 'jcode_prompt')?.[1]
