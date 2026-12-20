@@ -373,17 +373,9 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
 
 // Swarm is a JCode TUI effort preset, not an ACP provider effort value.
 function projectDelegation(mode: 'automatic' | 'swarm') {
-  return [
-    mode === 'swarm'
-      ? 'PROJECT DELEGATION: For substantive project work, first attempt native JCode worker delegation unless the user forbids it. Report unavailable delegation or failed assignments.'
-      : 'PROJECT DELEGATION: Automatic mode. For substantive project goals with independent work lanes (including business operations, audits, research and coding), actively use native JCode workers. Do not wait for the user to request delegation. Keep trivial questions and genuinely indivisible tasks single-agent.',
-    'For workspace discovery, list or search directories first. Read only individual files. If access is denied, do not retry the same operation or elevate permissions. Continue with accessible files and report the skipped path and any resulting gaps.',
-    'For multi-lane audits, attempt native delegation before document extraction; if no native swarm tool is exposed, explicitly report that limitation in the final result. Never claim workers ran without returned worker IDs. When delegating, use only exposed swarm actions and permissions. As root, check the current swarm roster once if supported. Reassign suitable idle workers in this project before spawning. Never infer availability from history or use unrelated sessions.',
-    'Plan briefly; inspect only enough to identify independent lanes, then dispatch workers immediately before reading their assigned files yourself. Give each worker a distinct named task with a concrete deliverable. For reviews, split evidence by scope. Preserve read-only constraints. Do not publish or edit without authorization.',
-    'When the user requests permanent agents, inspect the project saved agent profiles and use supported profile persistence if available. Report which profiles were saved and verified. A spawned worker session alone does not establish a permanent profile. If profile creation is unavailable, report the limitation. For uncovered tasks dispatch workers immediately using one spawn call per worker. Start with at most two simultaneous specialist workers; do not spawn further workers until a slot is free. Example: {"action":"spawn","label":"Finance review","tasks":["Reconcile statements","Report discrepancies"],"prompt":"Read only; cite evidence."}. Follow the exposed runtime schema: tasks is an array of strings for one worker, label names the lane and prompt adds context. Workers report to root. Work on independent items yourself; do not duplicate their investigations.',
-    'If a spawn fails due to a schema error, retry once with corrected arguments (tasks is optional if the runtime allows). If the runtime does not expose native delegation, do not simulate workers with shell/background tasks. If delegation is unavailable, report the exact reason and continue authorized work yourself. Use one native blocking await_members request per batch of actual active worker IDs when supported, mode all. If it returns a background wait handle, wait on that exact handle using the documented tool; do not start another wait or poll the roster repeatedly. If waiting fails, inspect status once, then use at most one corrected wait. If no supported blocking wait exists, report that limitation rather than busy-looping. Give each worker a narrow read-only scope, specific deliverable and explicit instruction to stop on repeated failures. A running worker may be silent while its native wait is pending. Do not cancel solely because time has elapsed or no output file has appeared. Use an explicit runtime failure, a user cancellation, or verified lack of progress with a documented runtime status before considering cancellation. If cancellation is necessary, verify its result and recover only the missing deliverable. Do not duplicate active specialist work. Integrate results and verify conflicts. Keep progress narration to meaningful state changes.',
-    'For an assigned project objective, execute authorized actionable steps, verify deliverables and continue within the current turn while independent work remains. Do not stop at a menu of routine next steps. Ask only for material ambiguity, missing access, permission or an owner decision. Never expand scope, grant permissions, or make external commitments without authorization. For open-ended management goals, complete a bounded useful work cycle and report outstanding work.',
-  ].join(' ')
+  return mode === 'swarm'
+    ? 'Use native JCode swarms for independent work when available. Respect permissions, verify results and report blockers.'
+    : 'Choose native JCode delegation when useful. Respect permissions, verify results and report blockers.'
 }
 
 const taskGuidance = [
@@ -538,7 +530,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
     // The completion listener must be installed before sending the ACP request.
     const dispatchStartedAt = startPerformanceTimer()
     recordPerformance('prompt.acp-dispatch.begin', { promptChars: finalPrompt.length })
-    const timeout = options.executionTimeoutMs ?? (options.executionMode ? 15 * 60_000 : 0)
+    const timeout = options.executionTimeoutMs ?? 0
     if (Number.isFinite(timeout) && timeout > 0) {
       deadline = setTimeout(() => interrupt('JCode execution deadline reached. Work may be partial; inspect saved files before resuming. Cancellation requested.'), timeout)
     }
