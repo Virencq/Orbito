@@ -306,7 +306,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       : '',
     options.systemPrompt?.trim() || '',
     options.executionMode === 'automatic'
-      ? 'CODING EXECUTION POLICY: Use JCode built-in swarm capabilities automatically when the task has independent work that benefits from parallel agents. Keep simple or tightly coupled tasks with one agent. Coordinate and integrate worker results before reporting completion.'
+      ? 'CODING EXECUTION POLICY: Use JCode built-in swarm capabilities automatically when the task has independent work that benefits from parallel agents. Keep simple or tightly coupled tasks with one agent. Coordinate and integrate worker results before reporting completion. Use native swarm await_members for worker sessions; background wait requires a background task ID, not a worker ID. Do not repeat rejected calls unchanged. Keep owner decisions blocked, not executable; finish when the requested deliverables are complete. If the required repository is absent, stop without exploring unrelated workspaces.'
       : '',
     text,
   ].filter(Boolean)
@@ -368,6 +368,7 @@ export async function abortSession(sessionId: string) {
 
 export async function deleteSession(sessionId: string) {
   await invoke('jcode_close_session', { sessionId });
+  swarmEnabledSessions.delete(sessionId);
 }
 
 export async function subscribeStream(sessionId: string, handlers: StreamHandlers) {
