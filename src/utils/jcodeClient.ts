@@ -1,5 +1,5 @@
 import { readTarget } from './toolPath'
-import { forgetRoster, markNativeRosterClosed, reportNativeNotice, reportNativeWorker } from './swarmRoster'
+import { forgetRoster, markNativeRosterClosed, reportNativeNotice, reportNativeWorker, unfinishedWorkerCount, useNativeRosters } from './swarmRoster'
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from './performanceDiagnostics';
@@ -385,7 +385,7 @@ function projectDelegation(mode: 'automatic' | 'swarm') {
   const modeHint = mode === 'swarm'
     ? 'Use native JCode swarms for independent work when available.'
     : 'For two or more substantial independent analyses, use native JCode delegation by default when available; assign distinct lanes before starting substantive analysis. For simple tasks or cheap deterministic extraction, use direct tools instead. If delegation is unavailable, state the blocker and proceed directly.'
-  return modeHint + ' Use distinct named native lanes for independent parallel assignments (one spawn per requested worker; group related subtasks within its lane). Keep configured model/provider inheritance. Respect permissions, await and consolidate verified worker reports, and recover only unfinished work. A successful spawn or wait is not a verified result; report missing results and blockers.'
+  return modeHint + ' Use distinct named native lanes for independent parallel assignments (one spawn per requested worker; group related subtasks within its lane). Keep configured model/provider inheritance. Respect permissions, await and consolidate verified worker reports, and recover only unfinished work. A successful spawn or wait is not a verified result. Verify distinct session IDs after each spawn; never count multiple roles in one session as separate workers. Use native await_members, not wait. Do not redo active specialist work. Report partial results once if workers remain unfinished; do not claim completion.'
 }
 
 const taskGuidance = [
@@ -523,6 +523,11 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       finish({ text: '', error: 'JCode session is closing. Start a new session.' })
       return completion
     }
+    const existingRoster = useNativeRosters.getState()[sessionId]
+    if (existingRoster?.connected && unfinishedWorkerCount(existingRoster.workers) > 0) {
+      finish({ text: '', error: 'Native workers are still active. Wait for their reports or stop the session before starting another prompt.' })
+      return completion
+    }
     if (completionHandlers.has(sessionId)) {
       finish({ text: '', error: 'A prompt is already active in this JCode session.' })
       return completion
@@ -541,9 +546,22 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
         finish({ text: '', error: String(rpc.error?.message || rpc.error) })
       } else if (rpc?.result?.stopReason) {
         const reason = rpc.result.stopReason
-        finish(reason === 'end_turn'
-          ? { text: '' }
-          : { text: '', error: 'JCode stopped: ' + reason + '. Output may be partial.' })
+        const roster = useNativeRosters.getState()[sessionId]
+        const unfinished = roster?.connected ? unfinishedWorkerCount(roster.workers) : 0
+        if (reason === 'end_turn' && unfinished > 0) {
+          // Native coordinator ended without reconciling its live workers.
+          // Do not start another prompt or silently report successful completion.
+          reportNativeNotice(sessionId, {
+            title: 'Incomplete native delegation',
+            description: `${unfinished} worker(s) still active at coordinator completion. Output is partial; inspect the native roster before resuming.`,
+            severity: 'warning',
+          })
+          finish({ text: '', error: `JCode ended with ${unfinished} unfinished worker(s). Output may be partial.` })
+        } else {
+          finish(reason === 'end_turn'
+            ? { text: '' }
+            : { text: '', error: 'JCode stopped: ' + reason + '. Output may be partial.' })
+        }
       } else if (rpc?.method === 'session/closed') {
         const reason = typeof rpc.params?.reason === 'string' ? rpc.params.reason : ''
         finish({ text: '', error: 'JCode ACP session closed before the prompt completed.' + (reason ? ' ' + reason : '') })
