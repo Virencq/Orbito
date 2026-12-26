@@ -168,8 +168,14 @@ impl RealtimeRecognizer {
             .active
             .lock()
             .map_err(|_| "Real-time voice state is unavailable.".to_owned())?;
-        if active.is_some() {
-            return Err("Real-time voice recognition is stopping. Try again shortly.".to_owned());
+        if let Some(previous) = active.as_ref() {
+            if previous.handle.is_finished() {
+                if let Some(finished) = active.take() {
+                    let _ = finished.handle.join();
+                }
+            } else {
+                return Err("Real-time voice recognition is stopping. Try again shortly.".to_owned());
+            }
         }
 
         on_event(RealtimeVoiceEvent::state(RealtimeState::Starting));
@@ -271,13 +277,21 @@ fn run_realtime_worker(
             return Err(error);
         }
     };
-    let resampler = LinearResampler::create(source_sample_rate as i32, TARGET_SAMPLE_RATE)
-        .ok_or_else(|| "Could not create the microphone resampler.".to_owned())?;
+    let resampler = match LinearResampler::create(source_sample_rate as i32, TARGET_SAMPLE_RATE) {
+        Some(resampler) => resampler,
+        None => {
+            let error = "Could not create the microphone resampler.".to_owned();
+            let _ = ready.send(Err(error.clone()));
+            return Err(error);
+        }
+    };
     let mut audio_processor = create_audio_processor();
     let recognition_stream = recognizer.create_stream();
-    audio_stream
-        .play()
-        .map_err(|error| format!("Could not start microphone recording: {error}"))?;
+    if let Err(error) = audio_stream.play() {
+        let error = format!("Could not start microphone recording: {error}");
+        let _ = ready.send(Err(error.clone()));
+        return Err(error);
+    }
 
     listening.store(true, Ordering::SeqCst);
     on_event(RealtimeVoiceEvent::state(RealtimeState::Listening));

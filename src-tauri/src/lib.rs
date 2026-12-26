@@ -195,6 +195,9 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(state) = app.try_state::<JCodeState>() {
                     jcode_acp::shutdown_all(&state);
                 }
+                if let Some(mcp) = app.try_state::<MCPManager>() {
+                    mcp.cleanup();
+                }
                 if let Some(state) = app.try_state::<AppLifecycleState>() {
                     state.exiting.store(true, Ordering::Relaxed);
                 }
@@ -295,13 +298,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if let Some(state) = window.app_handle().try_state::<AppLifecycleState>() {
-                    if !state.exiting.load(Ordering::Relaxed) {
-                        api.prevent_close();
-                        if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
-                            save_window_state(&webview);
+                if window.label() == "main" {
+                    if let Some(state) = window.app_handle().try_state::<AppLifecycleState>() {
+                        if !state.exiting.load(Ordering::Relaxed) {
+                            api.prevent_close();
+                            if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                                save_window_state(&webview);
+                            }
+                            let _ = window.hide();
                         }
-                        let _ = window.hide();
                     }
                 }
             }

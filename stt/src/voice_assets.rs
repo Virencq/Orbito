@@ -71,7 +71,7 @@ impl VoiceAssetKind {
             // The fallback archive predates GitHub's published digest metadata.
             // Its extracted contents are still checked for safe paths and required files.
             Self::StreamingAsr => None,
-            Self::Tts => None,
+            Self::Tts => Some("c133d26353d776da730870dac7da07dbfc9a5e3bc80cc5e8e83ab6e823be7046"),
             Self::Vad => Some("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
         }
     }
@@ -483,23 +483,57 @@ fn is_canceled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::SeqCst)
 }
 
+fn is_safe_mirror_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = if authority.starts_with('[') {
+        authority.split(']').next().unwrap_or_default().trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower.is_empty() || lower == "localhost" || lower.ends_with(".local") {
+        return false;
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !v4.is_loopback() && !v4.is_private() && !v4.is_link_local() && !v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => !v6.is_loopback() && !v6.is_unspecified(),
+        };
+    }
+    true
+}
+
 fn github_mirror_url(mirror: Option<&str>, original: &str) -> Option<String> {
     let mirror = mirror?.trim();
     // This legacy proxy is no longer reliably resolvable; use the official HTTPS source instead.
-    if mirror.contains("mirror.ghproxy.com") || mirror.is_empty() {
+    if mirror.contains("mirror.ghproxy.com") || mirror.is_empty() || !is_safe_mirror_url(mirror) {
         return None;
     }
-    if mirror.contains("{url}") {
-        return Some(mirror.replace("{url}", original));
-    }
-    let github_path = original
-        .strip_prefix("https://github.com/")
-        .unwrap_or(original);
-    if mirror.ends_with("/https://github.com/") {
-        return Some(format!("{mirror}{github_path}"));
-    }
-    Some(format!("{}/{}", mirror.trim_end_matches('/'), original))
+    let candidate = if mirror.contains("{url}") {
+        mirror.replace("{url}", original)
+    } else {
+        let github_path = original
+            .strip_prefix("https://github.com/")
+            .unwrap_or(original);
+        if mirror.ends_with("/https://github.com/") {
+            format!("{mirror}{github_path}")
+        } else {
+            format!("{}/{}", mirror.trim_end_matches('/'), original)
+        }
+    };
+    is_safe_mirror_url(&candidate).then_some(candidate)
 }
+
+const MAX_EXTRACTED_ARCHIVE_BYTES: u64 = 1_500_000_000;
 
 fn extract_tar_bz2(archive_path: &Path, destination: &Path) -> Result<(), String> {
     let archive_file = fs::File::open(archive_path)
@@ -509,9 +543,14 @@ fn extract_tar_bz2(archive_path: &Path, destination: &Path) -> Result<(), String
     let entries = archive
         .entries()
         .map_err(|error| format!("Could not read the downloaded model archive: {error}"))?;
+    let mut total_bytes: u64 = 0;
     for entry in entries {
         let mut entry =
             entry.map_err(|error| format!("Could not extract the voice model: {error}"))?;
+        let entry_type = entry.header().entry_type();
+        if !matches!(entry_type, tar::EntryType::Regular | tar::EntryType::Directory) {
+            return Err("The downloaded voice model archive contains an unsupported entry type.".to_owned());
+        }
         let path = entry
             .path()
             .map_err(|error| format!("Invalid path in voice model archive: {error}"))?;
@@ -522,6 +561,16 @@ fn extract_tar_bz2(archive_path: &Path, destination: &Path) -> Result<(), String
             )
         }) {
             return Err("The downloaded voice model archive contains an unsafe path.".to_owned());
+        }
+        if entry_type == tar::EntryType::Regular {
+            let size = entry
+                .header()
+                .size()
+                .map_err(|error| format!("Invalid file size in voice model archive: {error}"))?;
+            total_bytes = total_bytes
+                .checked_add(size)
+                .filter(|total| *total <= MAX_EXTRACTED_ARCHIVE_BYTES)
+                .ok_or_else(|| "The downloaded voice model archive exceeds the size limit.".to_owned())?;
         }
         entry
             .unpack_in(destination)
@@ -549,9 +598,12 @@ fn validate_asset(kind: VoiceAssetKind, root: &Path) -> Result<(), String> {
 }
 
 fn path_size(path: &Path) -> u64 {
-    let Ok(metadata) = fs::metadata(path) else {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
         return 0;
     };
+    if metadata.file_type().is_symlink() {
+        return 0;
+    }
     if metadata.is_file() {
         return metadata.len();
     }

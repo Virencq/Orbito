@@ -108,10 +108,36 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     if !matches!(file_name.to_ascii_lowercase().as_str(), "agents.md" | "claude.md" | "jcode.md") {
         return Err("Only AGENTS.md, CLAUDE.md, or JCODE.md instruction files may be written by this command".to_string());
     }
-    if !file_path.parent().map(|parent| parent.is_dir()).unwrap_or(false) {
+    let Some(parent) = file_path.parent() else {
         return Err("Parent directory does not exist".to_string());
+    };
+    let parent_meta = std::fs::symlink_metadata(parent)
+        .map_err(|_| "Parent directory does not exist".to_string())?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err("Parent directory must be a real directory".to_string());
     }
-    std::fs::write(file_path, content.as_bytes()).map_err(|e| format!("Failed to write file: {e}"))
+    if let Ok(existing_meta) = std::fs::symlink_metadata(file_path) {
+        if existing_meta.file_type().is_symlink() || !existing_meta.is_file() {
+            return Err("Refusing to overwrite a symlink or non-regular file".to_string());
+        }
+    }
+    let tmp = parent.join(format!(".orbito-write-{}", uuid::Uuid::new_v4()));
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("Failed to prepare file write: {e}"))?;
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        out.write_all(content.as_bytes())?;
+        out.sync_all()?;
+        drop(out);
+        std::fs::rename(&tmp, file_path)
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res.map_err(|e| format!("Failed to write file: {e}"))
 }
 
 /// Read a binary file as base64, capped at a 25 MiB encoded response.
@@ -429,10 +455,9 @@ pub async fn search_remote_skills(source: String, query: Option<String>) -> Resu
                 .unwrap_or(&slug)
                 .to_string();
             let description = item
-                .get("description_zh")
+                .get("description")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .or_else(|| item.get("description").and_then(|v| v.as_str()))
                 .unwrap_or("This remote skill has no summary yet.")
                 .to_string();
             let owner = item

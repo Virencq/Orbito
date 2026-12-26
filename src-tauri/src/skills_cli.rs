@@ -123,14 +123,25 @@ fn find_npx_cmd() -> Option<PathBuf> {
             "/usr/bin/npx".into(),
             // Volta (cross-platform version manager)
             home.join(".volta").join("bin").join("npx"),
-            // fnm (cross-platform version manager)
-            home.join(".local").join("share").join("fnm").join("node-versions"),
+            // fnm (cross-platform version manager) — checked below instead of the directory itself
         ]
     };
 
     for candidate in &candidates {
-        if candidate.exists() {
+        if candidate.is_file() {
             return Some(candidate.clone());
+        }
+    }
+
+    let fnm_versions = home.join(".local").join("share").join("fnm").join("node-versions");
+    if fnm_versions.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&fnm_versions) {
+            for entry in entries.flatten() {
+                let npx = entry.path().join("installation").join("bin").join("npx");
+                if npx.is_file() {
+                    return Some(npx);
+                }
+            }
         }
     }
 
@@ -233,20 +244,36 @@ pub async fn skills_cli_update() -> Result<String, String> {
 /// Remove a skill via npx skills CLI
 #[tauri::command]
 pub async fn skills_cli_remove(skill_name: String) -> Result<String, String> {
-    let output = npx_command()
-        .args([
-            "skills",
-            "remove",
-            &skill_name,
-            // The app owns JCode's global skill directory directly; no legacy
-            // Pi/third-party agent target is involved.
-            "--agent",
-            "jcode",
-            "-g",
-            "-y",
-        ])
-        .output()
-        .map_err(|e| format!("Failed to run npx skills remove: {e}"))?;
+    let trimmed = skill_name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("Invalid skill name.".to_string());
+    }
+    let trimmed = trimmed.to_string();
+    let output = tauri::async_runtime::spawn_blocking(move || {
+        npx_command()
+            .args([
+                "skills",
+                "remove",
+                &trimmed,
+                // The app owns JCode's global skill directory directly; no legacy
+                // Pi/third-party agent target is involved.
+                "--agent",
+                "jcode",
+                "-g",
+                "-y",
+            ])
+            .output()
+    })
+    .await
+    .map_err(|e| format!("Skill remove task failed: {e}"))?
+    .map_err(|e| format!("Failed to run npx skills remove: {e}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -270,11 +297,22 @@ pub fn delete_skill_files(skill_name: String, skill_path: Option<String>) -> Res
     removal::remove(std::path::Path::new(&home), &skill_name, skill_path.as_deref())
 }
 
+fn yaml_single_line(value: &str) -> String {
+    let clean: String = value
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    serde_json::to_string(clean.trim()).unwrap_or_else(|_| "\"\"".to_string())
+}
+
 /// Write a new SKILL.md file to ~/.jcode/skills/{name}/SKILL.md.
 /// Returns the path to the created skill directory.
 #[tauri::command]
 pub fn create_skill_file(name: String, description: String, content: String) -> Result<String, String> {
     let safe_name = sanitize_dir_name(&name);
+    if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        return Err("Invalid skill name.".to_string());
+    }
     let skills_dir = dirs_home().join(".jcode").join("skills");
     let skill_dir = skills_dir.join(&safe_name);
     std::fs::create_dir_all(&skill_dir)
@@ -282,7 +320,9 @@ pub fn create_skill_file(name: String, description: String, content: String) -> 
 
     let frontmatter = format!(
         "---\nname: {}\ndescription: {}\n---\n\n{}",
-        name, description, content
+        yaml_single_line(&name),
+        yaml_single_line(&description),
+        content
     );
     let skill_md = skill_dir.join("SKILL.md");
     std::fs::write(&skill_md, frontmatter)

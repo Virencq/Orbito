@@ -56,6 +56,13 @@ fn protect_bytes(plain: &[u8]) -> Result<Vec<u8>, String> {
             unsafe { GetLastError() }
         ));
     }
+    if output.pbData.is_null() {
+        return if output.cbData == 0 {
+            Ok(Vec::new())
+        } else {
+            Err("Windows DPAPI returned a null buffer".to_string())
+        };
+    }
 
     let protected =
         unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
@@ -100,6 +107,13 @@ fn unprotect_bytes(protected: &[u8]) -> Result<Vec<u8>, String> {
             "Windows DPAPI failed to decrypt MCP credentials (error {})",
             unsafe { GetLastError() }
         ));
+    }
+    if output.pbData.is_null() {
+        return if output.cbData == 0 {
+            Ok(Vec::new())
+        } else {
+            Err("Windows DPAPI returned a null buffer".to_string())
+        };
     }
 
     let plain =

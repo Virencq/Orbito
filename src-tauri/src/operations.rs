@@ -11,7 +11,9 @@ pub fn start_clock(app: tauri::AppHandle) {
 
 #[tauri::command]
 pub async fn project_text(root: String, file: String) -> Result<String, String> {
-    crate::checkpoint::project_text(root, file)
+    tauri::async_runtime::spawn_blocking(move || crate::checkpoint::project_text(root, file))
+        .await
+        .map_err(|e| format!("Project text task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -22,23 +24,27 @@ pub async fn restore_project_text(
     expected: String,
     content: String,
 ) -> Result<(), String> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-    let approved = app
-        .dialog()
-        .message(format!("Restore saved text to {root}/{file}?"))
-        .title("Confirm file restore")
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show();
-    if !approved {
-        return Err("Restore cancelled".into());
-    }
-    crate::checkpoint::restore_project_text(
-        root,
-        file,
-        expected,
-        content,
-        uuid::Uuid::new_v4().as_u128(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+        let approved = app
+            .dialog()
+            .message(format!("Restore saved text to {root}/{file}?"))
+            .title("Confirm file restore")
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show();
+        if !approved {
+            return Err("Restore cancelled".into());
+        }
+        crate::checkpoint::restore_project_text(
+            root,
+            file,
+            expected,
+            content,
+            uuid::Uuid::new_v4().as_u128(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Restore task failed: {e}"))?
 }
 
 #[tauri::command]
