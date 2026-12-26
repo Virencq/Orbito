@@ -151,6 +151,11 @@ async function executeTask(
   let output = ''
   const limit = policy(task.projectId).tools
   const calls = new Set<string>()
+  const recordToolCall = (id: string) => {
+    calls.add(id)
+    usage.tools = calls.size
+    if (usage.tools > limit) controller.abort(new Error('Tool budget exceeded'))
+  }
   let unsubscribe = () => {}
   try {
     controller.signal.throwIfAborted()
@@ -160,11 +165,10 @@ async function executeTask(
         const cap = policy(task.projectId).contextTokens
         if (cap > 0 && tokens >= cap) controller.abort(new Error('Reported context limit reached'))
       },
-      onToolCall: (id) => {
-        calls.add(id)
-        usage.tools = calls.size
-        if (usage.tools > limit) controller.abort(new Error('Tool budget exceeded'))
-      },
+      onToolCall: recordToolCall,
+      // Some ACP clients report a result without a preceding tool_call event.
+      // Count that operation once as well; failed calls may have side effects.
+      onToolResult: recordToolCall,
       onText: (_partId, delta) => {
         output += delta
       },
@@ -181,9 +185,11 @@ async function executeTask(
       executionMode: task.swarmMode ?? 'automatic',
     })
     controller.signal.throwIfAborted()
-    if (result.error) throw new Error(result.error)
+    // A premature coordinator end is a review blocker, not a retryable error.
+    // Preserve its streamed report even if late workers have since gone idle.
+    if (result.error && !result.unfinishedWorkers) throw new Error(result.error)
     const workers = useRunRosters.getState()[task.id]?.workers ?? []
-    const unfinished = unfinishedWorkerCount(workers)
+    const unfinished = Math.max(result.unfinishedWorkers ?? 0, unfinishedWorkerCount(workers))
     return {
       content: output || result.text || '',
       swarmBlocker: unfinished ? `JCode coordinator ended with ${unfinished} worker(s) still running or requiring action. Review partial results before resuming; completion is unconfirmed.` : undefined,
@@ -591,6 +597,7 @@ export const useTaskStore = create<TaskState>()((set, get) => {
             enabled: false,
             nextRunAt: null,
             lastProgress: execution.swarmBlocker,
+            pendingToolApproval: undefined,
           }
           if (task.runUntilComplete) {
             const state = result.state

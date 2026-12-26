@@ -1,6 +1,6 @@
 import { readTarget } from '../../utils/toolPath'
 import { projectContext, protect } from "../../utils/projectOperations"
-import { workerPart } from '../../utils/swarmRoster'
+import { hasActiveNativeWorkers, useNativeRosters, workerPart } from '../../utils/swarmRoster'
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
@@ -308,7 +308,9 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
   const canSubmit = useCallback(() => {
     const store = useAppStore.getState()
     const id = workspaceMode === 'code' ? store.codeActiveSessionId : store.activeSessionId
-    return id === activeSessionId && (!id || (!turns.has(id) && !store.streamingMessage[id]))
+    const root = store.sessions.find(item => item.id === id)?.piId
+    return id === activeSessionId && (!id || (!turns.has(id) && !store.streamingMessage[id] &&
+      !hasActiveNativeWorkers(root ? useNativeRosters.getState()[root] : undefined)))
   }, [workspaceMode, activeSessionId])
 
   const handleSubmit = useCallback(
@@ -325,6 +327,11 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       const store = useAppStore.getState()
       if (turns.has(sid) || store.streamingMessage[sid]) return
       const setError = (value: string | null) => store.setChatError(sessionId, value)
+      const root = store.sessions.find(item => item.id === sid)?.piId
+      if (hasActiveNativeWorkers(root ? useNativeRosters.getState()[root] : undefined)) {
+        setError('Native workers are still active. Wait for their reports or press Stop.')
+        return
+      }
       setError(null)
       setContextStatus(null)
 
@@ -676,8 +683,13 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         if (result.error) {
           // A failed or interrupted runtime cannot be trusted to match SQLite.
           // Do not automatically repeat an ambiguous, possibly side-effecting call.
-          useAppStore.getState().setSessionPiId(sid, undefined)
-          if (pid) void JCode.deleteSession(pid).catch(() => {})
+          // An early coordinator end is not a broken ACP connection. Keep
+          // native workers attached so their late status and reports can arrive.
+          // An edited turn must still roll back its uncommitted runtime.
+          if (!result.unfinishedWorkers || editId) {
+            useAppStore.getState().setSessionPiId(sid, undefined)
+            if (pid) void JCode.deleteSession(pid).catch(() => {})
+          }
           setError(result.error)
           if (!editId && useAppStore.getState().streamingMessage[sid]?.parts.length) finishStreaming(sid)
           usePetStore.getState().onError()
@@ -902,6 +914,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     }
   }, [handleSubmit, workspaceMode, createModeSession])
   const isStreaming = useAppStore((state) => !!(activeSessionId && state.streamingMessage[activeSessionId]?.isStreaming))
+  const nativeWorkersActive = useNativeRosters(state => hasActiveNativeWorkers(state[activeJCodeSessionId]))
+  const composerBusy = isStreaming || nativeWorkersActive
 
   const filePreview = useFilePreviewStore((s) => s.preview)
 
@@ -930,7 +944,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
               <ChatInput key={composerKey} draftKey={composerKey} canSubmit={canSubmit}
                 onSubmit={handleSubmit}
                 onAbort={abort}
-                isStreaming={isStreaming}
+                isStreaming={composerBusy}
                 variant="hero"
                 placeholder="Type / for skills"
               />
@@ -1039,7 +1053,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                   <ChatInput key={composerKey} draftKey={composerKey} canSubmit={canSubmit}
                     onSubmit={handleSubmit}
                     onAbort={abort}
-                    isStreaming={isStreaming}
+                    isStreaming={composerBusy}
                     variant="hero"
                     placeholder="What would you like me to do?"
                   />
@@ -1077,7 +1091,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                     </div>
                   </div>
                 )}
-                <MessageList sessionId={activeSessionId!} onEdit={isReadOnlySession || isStreaming ? undefined : handleEditMessage} onDelete={isReadOnlySession || isStreaming ? undefined : handleDeleteMessage} canRestorePrompt={!isReadOnlySession && !isStreaming} />
+                <MessageList sessionId={activeSessionId!} onEdit={isReadOnlySession || composerBusy ? undefined : handleEditMessage} onDelete={isReadOnlySession || composerBusy ? undefined : handleDeleteMessage} canRestorePrompt={!isReadOnlySession && !composerBusy} />
                 {error && (
                   <div className="absolute top-6 left-4 right-4 z-20 flex items-center gap-4 p-4 rounded-lg bg-surface text-red-500 text-[13px] font-semibold border border-red-500/20 shadow-lg">
                     <span>{error}</span>
@@ -1105,7 +1119,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             {!isEmpty && <ChatInput key={composerKey} draftKey={composerKey} canSubmit={canSubmit}
                   onSubmit={handleSubmit}
                   onAbort={abort}
-                  isStreaming={isStreaming}
+                  isStreaming={composerBusy}
                   disabled={isReadOnlySession}
                   placeholder={isReadOnlySession ? t('chat.session.readOnlyPlaceholder') : t('chat.input.placeholder')}
                 />}

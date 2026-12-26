@@ -120,6 +120,10 @@ export function unfinishedWorkerCount(workers: ToolPart[]): number {
     (worker.args as { rosterState?: string })?.rosterState === 'requires_action').length
 }
 
+export function hasActiveNativeWorkers(roster: NativeRoster | undefined): boolean {
+  return !!roster?.connected && unfinishedWorkerCount(roster.workers) > 0
+}
+
 // Background cycles have no streaming chat message. Keep their updates out of
 // persisted task history and remove the roster when the ACP session closes.
 type RunRoster = { root: string; workers: ToolPart[] }

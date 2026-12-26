@@ -50,6 +50,13 @@ export function invalidateGlobalInstructionsCache() {
   globalInstructionsLoad = null
 }
 
+export interface JCodePromptResult {
+  text: string;
+  error?: string;
+  /** Native workers blocked dispatch or were unfinished when the coordinator ended. */
+  unfinishedWorkers?: number;
+}
+
 export interface JCodePromptOptions {
   systemPrompt?: string;
   providerID?: string;
@@ -385,14 +392,14 @@ function projectDelegation(mode: 'automatic' | 'swarm') {
   const modeHint = mode === 'swarm'
     ? 'Use native JCode swarms for independent work when available.'
     : 'For two or more substantial independent analyses, use native JCode delegation by default when available; assign distinct lanes before starting substantive analysis. For simple tasks or cheap deterministic extraction, use direct tools instead. If delegation is unavailable, state the blocker and proceed directly.'
-  return modeHint + ' Use distinct named native lanes for independent parallel assignments (one spawn per requested worker; group related subtasks within its lane). Keep configured model/provider inheritance. Respect permissions, await and consolidate verified worker reports, and recover only unfinished work. A successful spawn or wait is not a verified result. Verify distinct session IDs after each spawn; never count multiple roles in one session as separate workers. Use native await_members, not wait. Do not redo active specialist work. Report partial results once if workers remain unfinished; do not claim completion.'
+  return modeHint + ' Use distinct named native lanes for independent parallel assignments (one spawn per requested worker; group related subtasks within its lane). Keep configured model/provider inheritance. Respect permissions, await and consolidate verified worker reports, and recover only unfinished work. A successful spawn or wait is not a verified result. Verify distinct session IDs after each spawn; never count multiple roles in one session as separate workers. For swarm members use the native await_members operation with actual worker IDs, not bg wait or guessed await-session IDs. Check the native tool schema before invoking it. If a spawn or await fails, inspect native status once before attempting recovery; do not spawn duplicates or redo active specialist work. Report partial results once if workers remain unfinished; do not claim completion.'
 }
 
 const taskGuidance = [
   'For background operations use bg action="list" status_filter="running" session_only=true to identify the intended live task. Use its exact task_id for wait or cancel. Keep worker IDs separate.',
   'If multiple tasks match, resolve by purpose or ask. Never guess or default to latest. Cancel only when needed, one task_id per cancel call, never task_ids. Recheck remaining targets before cancelling.',
   'After a shell or file operation hangs, retry only once with a materially different method. Count failures by underlying operation and target, not tool name; switching shells or wrappers does not reset the retry budget. After two failures checkpoint the blocker and move to independent work. On Windows prefer PowerShell over Bash for Windows paths; test local and network paths separately. For Office/PDF files enumerate once, use an available native parser in batches, and stage a read-only local copy once only if needed; never pass raw binary to the model. On Windows use explicit UTF-8 output. Do not generate repeated per-slide scripts or retry the same extraction through different wrappers. Parallelize independent document analyses after extraction; distinguish text-only evidence from visual inspection. If parsing still fails, record the file and blocker and continue independent work. Preserve MCP credentials; diagnose before reconnecting. Checkpoint verified work before ending a bounded cycle. Never automatically replay uncertain writes.',
-  'Never retry a missing ID or assume success. Check available results once and report any unconfirmed outcome. Supply integer arguments as JSON numbers (100), never strings ("100").',
+  'Before using an unfamiliar tool, check the exposed schema, permitted action and required argument types. Never retry a missing ID or assume success. Check available results once and report any unconfirmed outcome. Supply integer arguments as JSON numbers (100), never strings ("100"). On validation failure correct the rejected field once; never repeat the same invalid payload. On permission or authentication failure, stop that operation and report the blocker; do not switch wrappers to bypass access checks.',
 ].join(' ')
 
 // New chats can bypass project context. Distinguish app records from folders
@@ -404,7 +411,7 @@ function duplicateProjectContext(text: string) {
 
 import { smartPromptEnabled, resolveSmartPrompt } from './smartPrompt'
 
-export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<{ text: string; error?: string }> {
+export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<JCodePromptResult> {
   // Centralize global instruction injection so every JCode prompt path uses the
   // same saved file (chat, Code, and scheduled/background prompts).
   if (options.signal?.aborted) return { text: '', error: 'Cancelled' }
@@ -490,19 +497,19 @@ function ensureCompletionRouter(): Promise<() => void> {
   return completionRouterReady
 }
 
-async function dispatchPrompt(sessionId: string, finalPrompt: string, options: JCodePromptOptions): Promise<{ text: string; error?: string }> {
+async function dispatchPrompt(sessionId: string, finalPrompt: string, options: JCodePromptOptions): Promise<JCodePromptResult> {
   let registeredHandler: CompletionHandler | undefined
   let settled = false
   let dispatched = false
   let nativeRequestId: number | undefined
   const earlyResponses = new Map<number, any>()
   let deadline: ReturnType<typeof setTimeout> | undefined
-  let resolveCompletion!: (result: { text: string; error?: string }) => void
-  const completion = new Promise<{ text: string; error?: string }>((resolve) => {
+  let resolveCompletion!: (result: JCodePromptResult) => void
+  const completion = new Promise<JCodePromptResult>((resolve) => {
     resolveCompletion = resolve
   })
 
-  const finish = (result: { text: string; error?: string }) => {
+  const finish = (result: JCodePromptResult) => {
     if (settled) return
     settled = true
     options.signal?.removeEventListener('abort', abort)
@@ -524,8 +531,9 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       return completion
     }
     const existingRoster = useNativeRosters.getState()[sessionId]
-    if (existingRoster?.connected && unfinishedWorkerCount(existingRoster.workers) > 0) {
-      finish({ text: '', error: 'Native workers are still active. Wait for their reports or stop the session before starting another prompt.' })
+    const alreadyActive = existingRoster?.connected ? unfinishedWorkerCount(existingRoster.workers) : 0
+    if (alreadyActive > 0) {
+      finish({ text: '', error: 'Native workers are still active. Wait for their reports or stop the session before starting another prompt.', unfinishedWorkers: alreadyActive })
       return completion
     }
     if (completionHandlers.has(sessionId)) {
@@ -556,7 +564,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
             description: `${unfinished} worker(s) still active at coordinator completion. Output is partial; inspect the native roster before resuming.`,
             severity: 'warning',
           })
-          finish({ text: '', error: `JCode ended with ${unfinished} unfinished worker(s). Output may be partial.` })
+          finish({ text: '', error: `JCode ended with ${unfinished} unfinished worker(s). Output may be partial.`, unfinishedWorkers: unfinished })
         } else {
           finish(reason === 'end_turn'
             ? { text: '' }

@@ -127,3 +127,43 @@ it('retains partial findings and pauses when a coordinator yields while native w
   await store().tick()
   expect(jc.prompt).toHaveBeenCalledTimes(1)
 })
+
+
+it.each([true, false])('saves partial native error output and prevents retries (persistent: %s)', async (persistent) => {
+  useTaskStore.setState({ tasks: [{ ...run('a', '/one'), runUntilComplete: persistent,
+    verification: { check: 'answer.md', contains: 'passed' } }] })
+  vi.mocked(jc.subscribeStream).mockImplementationOnce(async (_root, handlers) => {
+    handlers.onText?.('text', 'partial report\nORBITO_PROJECT_STATE: COMPLETE')
+    handlers.onToolApproval?.({ requestId: 'pending', toolName: 'edit' })
+    return () => {}
+  })
+  vi.mocked(jc.prompt).mockResolvedValue({
+    text: '', error: 'JCode ended with 2 unfinished worker(s). Output may be partial.', unfinishedWorkers: 2,
+  })
+  await store().triggerRun('a')
+  expect(store().tasks[0]).toMatchObject({
+    enabled: false, lastStatus: 'waiting_for_approval', nextRunAt: null,
+    lastProgress: expect.stringContaining('2 worker(s)'),
+  })
+  expect(store().tasks[0].pendingToolApproval).toBeUndefined()
+  expect(store().outputs.a[0].content).toContain('partial report')
+  expect(store().outputs.a[0].content).toContain('completion is unconfirmed')
+  expect(invoke).not.toHaveBeenCalledWith('project_text', { root: '/one', file: 'answer.md' })
+  await store().tick()
+  expect(jc.prompt).toHaveBeenCalledTimes(1)
+})
+
+
+it('does not automatically retry a failed run after a tool result without a start event', async () => {
+  useTaskStore.setState({ tasks: [run('a', '/one')] })
+  vi.mocked(jc.subscribeStream).mockImplementationOnce(async (_root, handlers) => {
+    handlers.onToolResult?.('write-1', 'edit', { status: 'failed' })
+    handlers.onToolResult?.('write-1', 'edit', { status: 'failed' })
+    return () => {}
+  })
+  vi.mocked(jc.prompt).mockResolvedValue({ text: '', error: 'Native tool failure' })
+  await store().triggerRun('a')
+  expect(store().tasks[0]).toMatchObject({ enabled: false, lastStatus: 'failed', nextRunAt: null })
+  await store().tick()
+  expect(jc.prompt).toHaveBeenCalledTimes(1)
+})

@@ -259,7 +259,9 @@ describe('transparent JCode requests', () => {
     await prompt('native-test', 'Manage my business operations and verify results', { executionMode: 'automatic' })
     const automatic = invokeMock.mock.calls.filter(([name]) => name === 'jcode_prompt')
     expect(automatic).toHaveLength(1)
-    expect(automatic[0][1].prompt).toContain('Choose native JCode delegation when useful')
+    expect(automatic[0][1].prompt).toContain('use native JCode delegation by default when available')
+    expect(automatic[0][1].prompt).toContain('never repeat the same invalid payload')
+    expect(automatic[0][1].prompt).toContain('not bg wait or guessed await-session IDs')
     expect(automatic[0][1].prompt).not.toContain('"action":"spawn"')
     invokeMock.mockClear()
     await prompt('native-test', 'I have duplicate projects under projects', { directInput: true })
@@ -352,7 +354,7 @@ describe('session-scoped native activity', () => {
       if (command === 'jcode_prompt') return 42
     })
     const client = await import('../src/utils/jcodeClient')
-    const { useNativeRosters } = await import('../src/utils/swarmRoster')
+    const { useNativeRosters, hasActiveNativeWorkers } = await import('../src/utils/swarmRoster')
     const onText = vi.fn()
     const onSubagent = vi.fn()
     const unsubscribe = await client.subscribeStream('root', { onText, onSubagent })
@@ -369,8 +371,16 @@ describe('session-scoped native activity', () => {
     expect(onText.mock.calls).toEqual([['jcode-text', 'Coordinator result']])
     expect(onSubagent).toHaveBeenCalledTimes(3)
     expect(useNativeRosters.getState().root.workers).toHaveLength(3)
+    expect(hasActiveNativeWorkers(useNativeRosters.getState().root)).toBe(true)
     send({ id: 42, result: { stopReason: 'end_turn' } })
-    await expect(response).resolves.toEqual({ text: '' })
+    await expect(response).resolves.toMatchObject({
+      text: '', unfinishedWorkers: 3, error: expect.stringContaining('3 unfinished worker(s)'),
+    })
+    invokeMock.mockClear()
+    await expect(client.prompt('root', 'Do not overlap workers')).resolves.toMatchObject({
+      error: expect.stringContaining('Native workers are still active'), unfinishedWorkers: 3,
+    })
+    expect(invokeMock).not.toHaveBeenCalledWith('jcode_prompt', expect.anything())
     unsubscribe()
     // Native idle drain continues after the foreground response/subscription.
     update({ sessionUpdate: 'subagent_update', sessionId: 'finance', state: { state: 'idle', stopReason: 'end_turn' } })
@@ -383,11 +393,13 @@ describe('session-scoped native activity', () => {
     expect(roster.workers.map(worker => [worker.name, worker.state.status])).toEqual([
       ['Finance', 'completed'], ['Purchase', 'error'], ['HR', 'running'],
     ])
-    expect(roster.notices).toHaveLength(1)
-    expect(roster.notices[0].result).toBe('Verified report available')
+    expect(roster.notices).toHaveLength(2)
+    expect(roster.notices[0].name).toBe('Incomplete native delegation')
+    expect(roster.notices[1].result).toBe('Verified report available')
     expect(useNativeRosters.getState().other.workers).toHaveLength(1)
     send({ method: 'session/closed', params: { reason: 'JCode ACP stream ended (exit code: 1)' } })
     expect(useNativeRosters.getState().root.connected).toBe(false)
+    expect(hasActiveNativeWorkers(useNativeRosters.getState().root)).toBe(false)
     expect(useNativeRosters.getState().root.workers[2].state.status).toBe('running')
     expect(useNativeRosters.getState().root.notices.at(-1)?.result).toContain('exit code: 1')
     await client.deleteSession('root')
