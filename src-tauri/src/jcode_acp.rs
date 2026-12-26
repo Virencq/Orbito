@@ -13,7 +13,7 @@ pub(crate) struct SessionProcess {
     stdin: Arc<Mutex<ChildStdin>>,
     session_id: String,
     next_request_id: AtomicU64,
-    permission_requests: Arc<Mutex<HashMap<u64, Value>>>,
+    permission_requests: Arc<Mutex<HashMap<String, (Value, Value)>>>,
     close_ack: CloseAck,
 }
 type CloseAck = Arc<Mutex<Option<(u64, mpsc::Sender<()>)>>>;
@@ -47,7 +47,15 @@ fn send_rpc(stdin: &Arc<Mutex<ChildStdin>>, id: u64, method: &str, params: Value
     guard.flush().map_err(|e| format!("Failed to flush ACP request: {e}"))
 }
 
-fn send_rpc_result(stdin: &Arc<Mutex<ChildStdin>>, id: u64, result: Value) -> Result<(), String> {
+fn rpc_id_key(id: &Value) -> Option<String> {
+    match id {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn send_rpc_result(stdin: &Arc<Mutex<ChildStdin>>, id: &Value, result: Value) -> Result<(), String> {
     let response = json!({"jsonrpc":"2.0","id":id,"result":result});
     let mut guard = stdin.lock().map_err(|e| e.to_string())?;
     writeln!(&mut *guard, "{}", response).map_err(|e| format!("Failed to write ACP response: {e}"))?;
@@ -253,7 +261,7 @@ fn start_reader(
     app: AppHandle,
     session_key: String,
     response_rx: mpsc::Receiver<Result<String, String>>,
-    permission_requests: Arc<Mutex<HashMap<u64, Value>>>,
+    permission_requests: Arc<Mutex<HashMap<String, (Value, Value)>>>,
     sessions: Arc<Mutex<HashMap<String, SessionProcess>>>,
     close_ack: CloseAck,
     diagnostics: Arc<StderrDiagnostics>,
@@ -272,9 +280,11 @@ fn start_reader(
                 }
             }
             if matches!(value.get("method").and_then(Value::as_str), Some("session/request_permission" | "session/permission_request")) {
-                if let Some(id) = value.get("id").and_then(Value::as_u64) {
-                    if let Ok(mut requests) = permission_requests.lock() {
-                        requests.insert(id, value.clone());
+                if let Some(raw_id) = value.get("id").cloned() {
+                    if let Some(key) = rpc_id_key(&raw_id) {
+                        if let Ok(mut requests) = permission_requests.lock() {
+                            requests.insert(key, (raw_id, value.clone()));
+                        }
                     }
                 }
             }
@@ -377,8 +387,12 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
         permission_requests: permission_requests.clone(),
         close_ack: close_ack.clone(),
     };
-    sessions.insert(session_id.clone(), process);
+    let displaced = sessions.insert(session_id.clone(), process);
     drop(sessions);
+    if let Some(mut previous) = displaced {
+        let _ = previous.child.kill();
+        let _ = previous.child.wait();
+    }
     let _ = app.emit_to("main", "jcode://event", JCodeEvent {
         session_id: session_id.clone(),
         event: json!({"method":"orbito/capabilities","params":{"agentCapabilityNames":capability_names}}),
@@ -455,9 +469,11 @@ pub fn jcode_permission_response(
 ) -> Result<(), String> {
     let sessions = state.0.lock().map_err(|e| e.to_string())?;
     let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
-    let id = request_id.parse::<u64>().map_err(|_| format!("Invalid ACP permission request id: {request_id}"))?;
+    if request_id.is_empty() {
+        return Err("Invalid ACP permission request id: empty.".to_string());
+    }
 
-    let request = session.permission_requests.lock().map_err(|e| e.to_string())?.get(&id).cloned()
+    let (raw_id, request) = session.permission_requests.lock().map_err(|e| e.to_string())?.get(&request_id).cloned()
         .ok_or_else(|| format!("ACP permission request not found: {request_id}"))?;
     let options = request.get("params")
         .and_then(|v| v.get("options"))
@@ -465,11 +481,17 @@ pub fn jcode_permission_response(
         .cloned()
         .unwrap_or_default();
 
+    let (preferred_kind, fallback_kind) = if approve {
+        ("allow_once", "allow_always")
+    } else {
+        ("reject_once", "reject_always")
+    };
     let selected = options.iter().find(|option| {
-        option.get("kind").and_then(Value::as_str).map(|kind| {
-            if approve { kind == "allow_once" }
-            else { kind == "reject_once" }
-        }).unwrap_or(false)
+        option.get("kind").and_then(Value::as_str) == Some(preferred_kind)
+    }).or_else(|| {
+        options.iter().find(|option| {
+            option.get("kind").and_then(Value::as_str) == Some(fallback_kind)
+        })
     });
 
     let result = if let Some(option) = selected {
@@ -481,10 +503,10 @@ pub fn jcode_permission_response(
         json!({"outcome":{"outcome":"cancelled"}})
     };
 
-    send_rpc_result(&session.stdin, id, result)?;
+    send_rpc_result(&session.stdin, &raw_id, result)?;
     {
         let mut requests = session.permission_requests.lock().map_err(|e| e.to_string())?;
-        requests.remove(&id);
+        requests.remove(&request_id);
     }
     Ok(())
 }
@@ -860,16 +882,47 @@ pub fn jcode_sync_mcp_config(servers: Value) -> Result<Value, String> {
     let server_count = map.len();
     // Persist the ownership snapshot before the config. If the second write
     // fails, the next run can safely reconcile by comparing exact values.
+    fn write_private_file(path: &std::path::Path, content: &[u8]) -> Result<(), String> {
+        std::fs::write(path, content).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
     let manifest = Value::Object(desired.clone());
-    std::fs::write(
+    write_private_file(
         &managed_path,
-        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
-    ).map_err(|e| format!("Failed to write Orbito MCP ownership manifest: {e}"))?;
+        &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+    )?;
 
     let content = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
-    std::fs::write(&path, content)
-        .map_err(|e| format!("Failed to write JCode MCP config: {e}"))?;
+    write_private_file(&path, &content)?;
     Ok(json!({"path": path.to_string_lossy(), "servers": server_count}))
+}
+
+fn is_sensitive_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "AUTH", "CREDENTIAL"]
+        .iter()
+        .any(|needle| upper.contains(needle))
+}
+
+fn redact_mcp_secrets(mut config: Value) -> Value {
+    if let Some(servers) = config.get_mut("mcpServers").and_then(Value::as_object_mut) {
+        for server in servers.values_mut() {
+            if let Some(env) = server.get_mut("env").and_then(Value::as_object_mut) {
+                for (key, value) in env.iter_mut() {
+                    if is_sensitive_env_key(key) && value.as_str().is_some_and(|s| !s.is_empty()) {
+                        *value = Value::String(String::new());
+                    }
+                }
+            }
+        }
+    }
+    config
 }
 
 /// Read JCode's on-disk MCP configuration so the settings UI can import servers
@@ -886,8 +939,9 @@ pub fn jcode_read_mcp_config() -> Result<Value, String> {
     }
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    serde_json::from_str::<Value>(&raw)
-        .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))
+    let parsed = serde_json::from_str::<Value>(&raw)
+        .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?;
+    Ok(redact_mcp_secrets(parsed))
 }
 
 

@@ -135,6 +135,9 @@ pub fn jcode_set_model_effort(provider: String, model: String, effort: String) -
     if provider.is_empty() || model.is_empty() {
         return Err("Provider and model are both required.".to_string());
     }
+    if provider.contains('/') || provider.contains('\n') || provider.contains('\r') || model.contains('\n') || model.contains('\r') {
+        return Err("Invalid provider or model identifier.".to_string());
+    }
     if !matches!(effort, "" | "low" | "medium" | "high") {
         return Err("Reasoning effort must be Default, low, medium, or high.".to_string());
     }

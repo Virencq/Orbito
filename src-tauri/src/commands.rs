@@ -187,7 +187,7 @@ pub(crate) fn parse_frontmatter(content: &str) -> (HashMap<String, String>, Stri
     (meta, content.to_string())
 }
 
-fn walk_skill_files(dir: &std::path::Path, entries: &mut Vec<SkillFileEntry>, visited: &mut Vec<std::path::PathBuf>, depth: usize) {
+fn walk_skill_files(dir: &std::path::Path, entries: &mut Vec<SkillFileEntry>, visited: &mut std::collections::HashSet<std::path::PathBuf>, depth: usize) {
     const MAX_DEPTH: usize = 32;
     const MAX_FILE_SIZE: u64 = 1_048_576;
 
@@ -196,10 +196,9 @@ fn walk_skill_files(dir: &std::path::Path, entries: &mut Vec<SkillFileEntry>, vi
     }
 
     if let Ok(canon) = dir.canonicalize() {
-        if visited.contains(&canon) {
+        if !visited.insert(canon) {
             return;
         }
-        visited.push(canon);
     }
 
     let dir_entries = match std::fs::read_dir(dir) {
@@ -273,9 +272,9 @@ pub async fn scan_skill_files(paths: Vec<String>) -> Result<Vec<SkillFileEntry>,
 
         // Always scan the default skills directory
         if default_skills.is_dir() {
-            let mut visited = Vec::new();
+            let mut visited = std::collections::HashSet::new();
             walk_skill_files(&default_skills, &mut results, &mut visited, 0);
-            scanned.insert(default_skills);
+            scanned.insert(default_skills.canonicalize().unwrap_or(default_skills));
         }
 
         for path_str in &paths {
@@ -297,7 +296,7 @@ pub async fn scan_skill_files(paths: Vec<String>) -> Result<Vec<SkillFileEntry>,
                 scanned.insert(canon);
             }
 
-            let mut visited = Vec::new();
+            let mut visited = std::collections::HashSet::new();
             walk_skill_files(&resolved, &mut results, &mut visited, 0);
         }
         Ok(results)

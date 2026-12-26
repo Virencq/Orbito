@@ -32,7 +32,20 @@ fn configure_sanitized_environment(cmd: &mut Command, env: &HashMap<String, Stri
     ];
 
     #[cfg(not(windows))]
-    const SAFE_ENV: &[&str] = &["PATH", "HOME", "TMPDIR", "XDG_RUNTIME_DIR"];
+    const SAFE_ENV: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "SSL_CERT_FILE",
+        "NODE_EXTRA_CA_CERTS",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+    ];
 
     for key in SAFE_ENV {
         if let Some(value) = std::env::var_os(key) {
@@ -138,6 +151,13 @@ struct MCPServerProcess {
     tools: Vec<MCPTool>,
     next_id: u64,
     diagnostics: Arc<Mutex<Vec<String>>>,
+}
+
+impl Drop for MCPServerProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl MCPServerProcess {
@@ -266,13 +286,13 @@ impl MCPServerProcess {
                 match line {
                     Ok(line) => {
                         push_diagnostic(&diagnostics, "stderr", line.clone());
-                        eprintln!("[s-loop:mcp:{}] {}", server_name, line);
+                        eprintln!("[orbito:mcp:{}] {}", server_name, line);
                     }
                     Err(err) => {
                         let message =
                             format!("Failed to drain stderr from MCP server '{}': {}", server_name, err);
                         push_diagnostic(&diagnostics, "stderr", message.clone());
-                        eprintln!("[s-loop:mcp:{}] {}", server_name, message);
+                        eprintln!("[orbito:mcp:{}] {}", server_name, message);
                         break;
                     }
                 }
@@ -281,12 +301,32 @@ impl MCPServerProcess {
     }
 
     fn diagnostics_summary(&self) -> String {
+        const MAX_SUMMARY_LINES: usize = 10;
+        const MAX_SUMMARY_CHARS: usize = 2_000;
         if let Ok(messages) = self.diagnostics.lock() {
             if messages.is_empty() {
-                String::new()
-            } else {
-                format!(" | diagnostics: {}", messages.join(" | "))
+                return String::new();
             }
+            let start = messages.len().saturating_sub(MAX_SUMMARY_LINES);
+            let sanitized: Vec<String> = messages[start..]
+                .iter()
+                .map(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    let sensitive = ["api_key", "apikey", "token=", "authorization:", "bearer ", "secret=", "password="]
+                        .iter()
+                        .any(|marker| lower.contains(marker));
+                    if sensitive {
+                        "[redacted diagnostic line]".to_string()
+                    } else {
+                        line.chars().take(300).collect()
+                    }
+                })
+                .collect();
+            let mut joined = sanitized.join(" | ");
+            if joined.chars().count() > MAX_SUMMARY_CHARS {
+                joined = joined.chars().take(MAX_SUMMARY_CHARS).collect::<String>() + "...";
+            }
+            format!(" | diagnostics: {}", joined)
         } else {
             String::new()
         }
@@ -309,8 +349,19 @@ impl MCPServerProcess {
             .map_err(|e| e.to_string())?;
         self.writer.flush().map_err(|e| e.to_string())?;
 
+        let deadline = std::time::Instant::now() + timeout;
         loop {
-            let line = match self.response_rx.recv_timeout(timeout) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(format!(
+                    "Timed out waiting for MCP server '{}' to respond to '{}'/id={}{}",
+                    self.name,
+                    method,
+                    id,
+                    self.diagnostics_summary()
+                ));
+            }
+            let line = match self.response_rx.recv_timeout(remaining) {
                 Ok(Ok(line)) => line,
                 Ok(Err(err)) => return Err(err),
                 Err(mpsc::RecvTimeoutError::Timeout) => {

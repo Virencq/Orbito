@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -191,9 +191,35 @@ fn npx_command() -> Command {
 
 // ─── Skills CLI commands ───
 
+async fn read_limited_bytes(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(format!("{context} exceeds the {} MiB limit.", max_bytes / (1024 * 1024)));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read {context}: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("{context} exceeds the {} MiB limit.", max_bytes / (1024 * 1024)));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 /// Search skills via skills.sh API (supports mirror)
 #[tauri::command]
 pub async fn skills_cli_search(query: String) -> Result<Vec<SkillsSearchResult>, String> {
+    const MAX_SEARCH_BYTES: usize = 5 * 1024 * 1024;
     let api_base = get_skills_api_url();
     let encoded = percent_encode(&query);
     let url = format!("{}/api/search?q={}&limit=24", api_base, encoded);
@@ -210,9 +236,8 @@ pub async fn skills_cli_search(query: String) -> Result<Vec<SkillsSearchResult>,
         return Err(format!("Search API returned status {}", res.status()));
     }
 
-    let data = res
-        .json::<SkillsSearchResponse>()
-        .await
+    let body = read_limited_bytes(res, MAX_SEARCH_BYTES, "search response").await?;
+    let data = serde_json::from_slice::<SkillsSearchResponse>(&body)
         .map_err(|e| format!("Failed to parse search response: {e}"))?;
 
     let mut skills = data.skills;
@@ -225,11 +250,15 @@ pub async fn skills_cli_search(query: String) -> Result<Vec<SkillsSearchResult>,
 pub async fn skills_cli_update() -> Result<String, String> {
     let api_url = get_skills_api_url();
 
-    let output = npx_command()
-        .args(["skills", "update", "--global", "--yes"])
-        .env("SKILLS_API_URL", &api_url)
-        .output()
-        .map_err(|e| format!("Failed to run npx skills update: {e}"))?;
+    let output = tauri::async_runtime::spawn_blocking(move || {
+        npx_command()
+            .args(["skills", "update", "--global", "--yes"])
+            .env("SKILLS_API_URL", &api_url)
+            .output()
+    })
+    .await
+    .map_err(|e| format!("Skill update task failed: {e}"))?
+    .map_err(|e| format!("Failed to run npx skills update: {e}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -359,9 +388,8 @@ pub async fn clawhub_install_skill(
         let detail = response.text().await.unwrap_or_default();
         return Err(format!("ClawHub download returned HTTP {status}: {}", detail.chars().take(500).collect::<String>()));
     }
-    let mut bytes = response.bytes().await
-        .map_err(|e| format!("Failed to read ClawHub download: {e}"))?
-        .to_vec();
+    const MAX_ARCHIVE_BYTES: usize = 50 * 1024 * 1024;
+    let mut bytes = read_limited_bytes(response, MAX_ARCHIVE_BYTES, "ClawHub download").await?;
     if bytes.is_empty() {
         return Err("ClawHub returned an empty skill archive.".to_string());
     }
@@ -382,10 +410,27 @@ pub async fn clawhub_install_skill(
         if parsed_url.scheme() != "https" || !matches!(host, "github.com" | "codeload.github.com") {
             return Err(format!("Refusing untrusted ClawHub archive host: {host}"));
         }
-        let archive_response = client.get(parsed_url).send().await
+        let archive_client = reqwest::Client::builder()
+            .user_agent("Orbito/0.1.0 (JCode skill installer)")
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let url = attempt.url();
+                let redirect_host = url.host_str().unwrap_or_default();
+                if attempt.previous().len() >= 5 {
+                    attempt.error("Too many redirects while fetching GitHub skill archive.")
+                } else if url.scheme() != "https" || !matches!(redirect_host, "github.com" | "codeload.github.com") {
+                    attempt.error(format!("Blocked redirect to untrusted host or scheme: {url}"))
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let archive_response = archive_client.get(parsed_url).send().await
             .map_err(|e| format!("Failed to fetch the GitHub-backed skill archive: {e}"))?;
-        let final_host = archive_response.url().host_str().unwrap_or_default();
-        if !matches!(final_host, "github.com" | "codeload.github.com") {
+        let final_url = archive_response.url();
+        let final_host = final_url.host_str().unwrap_or_default();
+        if final_url.scheme() != "https" || !matches!(final_host, "github.com" | "codeload.github.com") {
             return Err(format!("GitHub skill archive redirected to an untrusted host: {final_host}"));
         }
         let archive_status = archive_response.status();
@@ -393,9 +438,7 @@ pub async fn clawhub_install_skill(
             let detail = archive_response.text().await.unwrap_or_default();
             return Err(format!("GitHub skill archive returned HTTP {archive_status}: {}", detail.chars().take(500).collect::<String>()));
         }
-        bytes = archive_response.bytes().await
-            .map_err(|e| format!("Failed to read the GitHub skill archive: {e}"))?
-            .to_vec();
+        bytes = read_limited_bytes(archive_response, MAX_ARCHIVE_BYTES, "GitHub skill archive").await?;
         if bytes.is_empty() {
             return Err("The GitHub skill archive was empty.".to_string());
         }
@@ -404,19 +447,26 @@ pub async fn clawhub_install_skill(
     let cursor = Cursor::new(bytes.as_slice());
     let mut archive = zip::ZipArchive::new(cursor)
         .map_err(|e| format!("ClawHub response was not a valid ZIP archive: {e}"))?;
+    if archive.len() > 2_000 {
+        return Err("Skill archive contains too many entries (limit: 2,000).".to_string());
+    }
 
     struct FoundSkill { base_dir: String, frontmatter_name: String }
     let mut found_skills: Vec<FoundSkill> = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("Failed to inspect ZIP entry: {e}"))?;
-        let path = entry.name().replace('\\', "/");
-        if path.split('/').any(|part| part == "..") || path.starts_with('/') {
-            return Err(format!("Unsafe path in downloaded skill archive: {path}"));
-        }
+        let Some(enclosed) = entry.enclosed_name() else {
+            return Err(format!("Unsafe path in downloaded skill archive: {}", entry.name()));
+        };
+        let path = enclosed.to_string_lossy().replace('\\', "/");
         if !path.to_ascii_lowercase().ends_with("skill.md") { continue; }
         let mut content = String::new();
-        std::io::Read::read_to_string(&mut entry, &mut content)
+        std::io::Read::take(&mut entry, 5 * 1024 * 1024 + 1)
+            .read_to_string(&mut content)
             .map_err(|e| format!("Failed to read {path}: {e}"))?;
+        if content.len() > 5 * 1024 * 1024 {
+            return Err(format!("Skill file {path} exceeds the 5 MiB limit."));
+        }
         let (meta, _) = crate::commands::parse_frontmatter(&content);
         let frontmatter_name = meta.get("name").cloned().unwrap_or_else(|| {
             std::path::Path::new(&path).parent().and_then(|p| p.file_name())
@@ -449,14 +499,16 @@ pub async fn clawhub_install_skill(
     std::fs::create_dir_all(&dest_dir)
         .map_err(|e| format!("Failed to create JCode skill directory {}: {e}", dest_dir.display()))?;
 
+    const MAX_UNCOMPRESSED_BYTES: u64 = 100 * 1024 * 1024;
+    let mut total_uncompressed: u64 = 0;
     let base = selected.base_dir.clone();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("Failed to read ZIP entry: {e}"))?;
-        let path = entry.name().replace('\\', "/");
+        let Some(enclosed) = entry.enclosed_name() else {
+            return Err(format!("Unsafe path in downloaded skill archive: {}", entry.name()));
+        };
+        let path = enclosed.to_string_lossy().replace('\\', "/");
         if entry.is_dir() || path.ends_with('/') { continue; }
-        if path.split('/').any(|part| part == "..") || path.starts_with('/') {
-            return Err(format!("Unsafe path in downloaded skill archive: {path}"));
-        }
         let rel_path = if base.is_empty() {
             std::path::Path::new(&path).file_name().map(PathBuf::from).unwrap_or_default()
         } else if path.starts_with(&base) {
@@ -471,9 +523,15 @@ pub async fn clawhub_install_skill(
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create skill subdirectory {}: {e}", parent.display()))?;
         }
+        let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(total_uncompressed);
         let mut buf = Vec::new();
-        std::io::Read::read_to_end(&mut entry, &mut buf)
-            .map_err(|e| format!("Failed to extract {}: {e}", path))?;
+        let read_bytes = std::io::Read::take(&mut entry, remaining.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to extract {}: {e}", path))? as u64;
+        total_uncompressed = total_uncompressed.saturating_add(read_bytes);
+        if total_uncompressed > MAX_UNCOMPRESSED_BYTES {
+            return Err("Skill archive uncompressed content exceeds the 100 MiB limit.".to_string());
+        }
         std::fs::write(&output, &buf)
             .map_err(|e| format!("Failed to write skill file {}: {e}", output.display()))?;
     }

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -35,7 +36,11 @@ pub fn extract_skill_zip(
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip_bytes))
         .map_err(|e| format!("Invalid ZIP file: {}", e))?;
 
+    const MAX_ENTRIES: usize = 2_000;
     const MAX_UNCOMPRESSED_BYTES: u64 = 100 * 1024 * 1024;
+    if archive.len() > MAX_ENTRIES {
+        return Err("ZIP contains too many entries (limit: 2,000)".to_string());
+    }
     let mut total_uncompressed_bytes = 0_u64;
     for i in 0..archive.len() {
         let file = archive.by_index(i).map_err(|e| format!("Failed to read ZIP entry: {}", e))?;
@@ -71,8 +76,12 @@ pub fn extract_skill_zip(
                 }
             }
             let mut content = String::new();
-            std::io::Read::read_to_string(&mut file, &mut content)
+            std::io::Read::take(&mut file, 5 * 1024 * 1024 + 1)
+                .read_to_string(&mut content)
                 .map_err(|e| format!("Failed to read SKILL.md from ZIP: {}", e))?;
+            if content.len() > 5 * 1024 * 1024 {
+                return Err("SKILL.md exceeds the 5 MiB limit".to_string());
+            }
             skill_content = Some(content);
             skill_path_in_zip = Some(file_path);
             break;
@@ -95,15 +104,32 @@ pub fn extract_skill_zip(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown".to_string())
     });
-    let name = name.replace('/', "-").replace('\\', "-").trim().to_string();
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .trim_end_matches('.')
+        .to_string();
     if name.is_empty() || name == "." || name == ".." {
         return Err("Skill name is not a safe directory name".to_string());
     }
     let description = meta.get("description").cloned().unwrap_or_default();
 
-    let dest_dir = PathBuf::from(&target_dir).join(&name);
+    let dest_root = PathBuf::from(&target_dir);
+    if !dest_root.is_absolute() {
+        return Err("Target skill directory must be an absolute path".to_string());
+    }
+    let dest_dir = dest_root.join(&name);
     std::fs::create_dir_all(&dest_dir).map_err(|e| format!("Failed to create skill directory: {}", e))?;
 
+    let mut written_total = 0_u64;
     for i in 0..archive.len() {
         let file = archive.by_index(i).map_err(|e| format!("Failed to read ZIP entry: {}", e))?;
         let file_path = file.enclosed_name()
@@ -127,19 +153,24 @@ pub fn extract_skill_zip(
 
         let output_path = dest_dir.join(&rel_path);
         if let Some(parent) = output_path.parent() {
-            std::fs::create_dir_all(parent).ok();
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create skill subdirectory: {}", e))?;
         }
 
-        if file.size() > 0 {
-            use std::io::BufReader;
-            let mut reader = BufReader::new(file);
-            let mut output_file = std::fs::File::create(&output_path)
-                .map_err(|e| format!("Failed to create output file: {}", e))?;
-            std::io::copy(&mut reader, &mut output_file)
-                .map_err(|e| format!("Failed to write file: {}", e))?;
-        } else {
-            std::fs::write(&output_path, b"").ok();
+        let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(written_total);
+        if remaining == 0 {
+            return Err("ZIP exceeds the 100 MiB uncompressed size limit".to_string());
         }
+        use std::io::BufReader;
+        let mut reader = BufReader::new(file).take(remaining.saturating_add(1));
+        let mut output_file = std::fs::File::create(&output_path)
+            .map_err(|e| format!("Failed to create output file: {}", e))?;
+        let copied = std::io::copy(&mut reader, &mut output_file)
+            .map_err(|e| format!("Failed to write file: {}", e))?;
+        written_total = written_total
+            .checked_add(copied)
+            .filter(|t| *t <= MAX_UNCOMPRESSED_BYTES)
+            .ok_or_else(|| "ZIP exceeds the 100 MiB uncompressed size limit".to_string())?;
     }
 
     Ok(InstalledSkillInfo {
