@@ -258,41 +258,16 @@ pub async fn skills_cli_remove(skill_name: String) -> Result<String, String> {
     Ok(stdout)
 }
 
-/// Delete a skill's directory from disk.
-/// First tries the skill's actual location (extracted from the stored path),
-/// then falls back to ~/.jcode/skills/{name}/.
+mod removal;
+
+/// Restrict disk deletion to installed JCode skills, including name-only requests.
 #[tauri::command]
 pub fn delete_skill_files(skill_name: String, skill_path: Option<String>) -> Result<String, String> {
-    // Try the actual skill path first (from the stored location)
-    if let Some(ref loc) = skill_path {
-        let loc_path = std::path::Path::new(loc);
-        // If loc is a SKILL.md file path, delete its parent directory
-        let dir_to_delete = if loc_path.is_file()
-            || loc_path.extension().map(|e| e == "md").unwrap_or(false)
-        {
-            loc_path.parent().map(|p| p.to_path_buf())
-        } else {
-            Some(loc_path.to_path_buf())
-        };
-
-        if let Some(dir) = dir_to_delete {
-            if dir.exists() {
-                std::fs::remove_dir_all(&dir)
-                    .map_err(|e| format!("Failed to delete skill directory {}: {}", dir.display(), e))?;
-                return Ok(format!("Deleted skill directory: {}", dir.display()));
-            }
-        }
-    }
-
-    // Fallback: try ~/.jcode/skills/{name}/
-    let dir = dirs_home().join(".jcode").join("skills").join(&skill_name);
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)
-            .map_err(|e| format!("Failed to delete skill directory: {e}"))?;
-        Ok(format!("Deleted skill directory: {}", dir.display()))
-    } else {
-        Ok(format!("Skill directory not found for: {}", skill_name))
-    }
+    // Match scan_skill_files. Never fall back to the working directory.
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or("Cannot determine the user's home directory.")?;
+    removal::remove(std::path::Path::new(&home), &skill_name, skill_path.as_deref())
 }
 
 /// Write a new SKILL.md file to ~/.jcode/skills/{name}/SKILL.md.
