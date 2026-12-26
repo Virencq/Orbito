@@ -1,4 +1,5 @@
 import { readTarget } from './toolPath'
+import { isFailedSwarmAwaitUpdate } from './nativeAwait'
 import { forgetRoster, markNativeRosterClosed, reportNativeNotice, reportNativeWorker, unfinishedWorkerCount, useNativeRosters } from './swarmRoster'
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -391,12 +392,12 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
 function projectDelegation(mode: 'automatic' | 'swarm') {
   const modeHint = mode === 'swarm'
     ? 'Use native JCode swarms for independent work when available.'
-    : 'For two or more substantial independent analyses, use native JCode delegation by default when available; assign distinct lanes before starting substantive analysis. For simple tasks or cheap deterministic extraction, use direct tools instead. If delegation is unavailable, state the blocker and proceed directly.'
-  return modeHint + ' Use distinct named native lanes for independent parallel assignments (one spawn per requested worker; group related subtasks within its lane). Keep configured model/provider inheritance. Respect permissions, await and consolidate verified worker reports, and recover only unfinished work. A successful spawn or wait is not a verified result. Verify distinct session IDs after each spawn; never count multiple roles in one session as separate workers. For swarm members use the native await_members operation with actual worker IDs, not bg wait or guessed await-session IDs. Check the native tool schema before invoking it. If a spawn or await fails, inspect native status once before attempting recovery; do not spawn duplicates or redo active specialist work. Report partial results once if workers remain unfinished; do not claim completion.'
+    : 'For two or more substantial independent analyses, use native JCode delegation by default when available; assign distinct lanes before starting substantive analysis. For simple tasks or cheap deterministic extraction, use direct tools instead. If delegation is unavailable, state the blocker; proceed directly only if the user allows it.'
+  return modeHint + ' Use distinct named native lanes for independent parallel assignments (one spawn per requested worker; group related subtasks within its lane). Keep configured model/provider inheritance. Respect permissions, await and consolidate verified worker reports, and recover only unfinished work. A successful spawn or wait is not a verified result. Verify distinct session IDs after each spawn; never count multiple roles in one session as separate workers. For swarm members use native swarm await_members with actual worker session IDs, not bg wait or guessed await-session IDs. Check the native tool schema. An asynchronous await acknowledgement is not a bg task or a report: use native completion notifications and read worker messages. On a missing await-session ID, never retry that ID; read swarm messages and inspect status once. If an idle worker has not supplied its requested deliverable (including a bare Done), request the specific missing report once via native swarm messaging, then report any remaining gap. Do not spawn duplicates, substitute your own results, or claim success from idle status alone. Finish once with verified reports and explicit outstanding items.'
 }
 
 const taskGuidance = [
-  'For background operations use bg action="list" status_filter="running" session_only=true to identify the intended live task. Use its exact task_id for wait or cancel. Keep worker IDs separate.',
+  'For ordinary shell/background operations (not swarm member awaits) use bg action="list" status_filter="running" session_only=true to identify the intended live task. Use its exact task_id for wait or cancel. Keep worker IDs separate; never pass await-session references to bg.',
   'If multiple tasks match, resolve by purpose or ask. Never guess or default to latest. Cancel only when needed, one task_id per cancel call, never task_ids. Recheck remaining targets before cancelling.',
   'After a shell or file operation hangs, retry only once with a materially different method. Count failures by underlying operation and target, not tool name; switching shells or wrappers does not reset the retry budget. After two failures checkpoint the blocker and move to independent work. On Windows prefer PowerShell over Bash for Windows paths; test local and network paths separately. For Office/PDF files enumerate once, use an available native parser in batches, and stage a read-only local copy once only if needed; never pass raw binary to the model. On Windows use explicit UTF-8 output. Do not generate repeated per-slide scripts or retry the same extraction through different wrappers. Parallelize independent document analyses after extraction; distinguish text-only evidence from visual inspection. If parsing still fails, record the file and blocker and continue independent work. Preserve MCP credentials; diagnose before reconnecting. Checkpoint verified work before ending a bounded cycle. Never automatically replay uncertain writes.',
   'Before using an unfamiliar tool, check the exposed schema, permitted action and required argument types. Never retry a missing ID or assume success. Check available results once and report any unconfirmed outcome. Supply integer arguments as JSON numbers (100), never strings ("100"). On validation failure correct the rejected field once; never repeat the same invalid payload. On permission or authentication failure, stop that operation and report the blocker; do not switch wrappers to bypass access checks.',
@@ -502,6 +503,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   let settled = false
   let dispatched = false
   let nativeRequestId: number | undefined
+  let missingSwarmAwait = false
   const earlyResponses = new Map<number, any>()
   let deadline: ReturnType<typeof setTimeout> | undefined
   let resolveCompletion!: (result: JCodePromptResult) => void
@@ -542,6 +544,16 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
     }
     registeredHandler = (rpc) => {
       if (!dispatched && rpc?.method !== 'session/closed') return
+      if (rpc?.method === 'session/update') {
+        const params = rpc.params
+        // Only coordinator tool failures affect the current coordinator turn.
+        // Child updates and unrelated RPC results cannot set this flag.
+        if ((!params?.sessionId || params.sessionId === sessionId) &&
+            isFailedSwarmAwaitUpdate(params?.update ?? params)) {
+          missingSwarmAwait = true
+        }
+        return
+      }
       if (!rpc?.method) {
         if (typeof rpc?.id !== 'number') return
         if (nativeRequestId === undefined) {
@@ -556,16 +568,32 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
         const reason = rpc.result.stopReason
         const roster = useNativeRosters.getState()[sessionId]
         const unfinished = roster?.connected ? unfinishedWorkerCount(roster.workers) : 0
+        const awaitDiagnostic = missingSwarmAwait
+          ? 'JCode could not find a swarm await reference. Do not retry that ID. Check native worker messages for the actual reports; idle status does not confirm a deliverable.'
+          : ''
         if (reason === 'end_turn' && unfinished > 0) {
           // Native coordinator ended without reconciling its live workers.
           // Do not start another prompt or silently report successful completion.
           reportNativeNotice(sessionId, {
             title: 'Incomplete native delegation',
-            description: `${unfinished} worker(s) still active at coordinator completion. Output is partial; inspect the native roster before resuming.`,
+            description: `${unfinished} worker(s) still active at coordinator completion. Output is partial; inspect the native roster before resuming.${awaitDiagnostic ? ' ' + awaitDiagnostic : ''}`,
             severity: 'warning',
           })
           finish({ text: '', error: `JCode ended with ${unfinished} unfinished worker(s). Output may be partial.`, unfinishedWorkers: unfinished })
         } else {
+          if (missingSwarmAwait) {
+            const observed = roster?.connected ? roster.workers.length : 0
+            reportNativeNotice(sessionId, {
+              title: 'Orbito: swarm await unavailable',
+              description: awaitDiagnostic + (observed
+                ? ` Latest connected roster: ${observed} observed worker(s), ${unfinished} active.`
+                : ' No connected worker roster is available to reconcile.'),
+              severity: 'warning',
+            })
+          }
+          // A tool error does not imply that the coordinator failed to recover.
+          // Conversely, end_turn describes transport completion, not receipt of
+          // every requested worker report. Preserve the original tool result.
           finish(reason === 'end_turn'
             ? { text: '' }
             : { text: '', error: 'JCode stopped: ' + reason + '. Output may be partial.' })

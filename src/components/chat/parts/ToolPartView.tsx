@@ -1,4 +1,5 @@
 import { readTarget } from '../../../utils/toolPath'
+import { isMissingSwarmAwait } from '../../../utils/nativeAwait'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, CheckCircle2, XCircle } from 'lucide-react'
@@ -26,8 +27,10 @@ function toolErrorHint(output: string) {
     return 'This task may have finished or become unavailable. Its outcome is unconfirmed.'
   if (/invalid type: string .*expected usize/i.test(output))
     return 'The tool expected a non-negative integer and received text instead.'
-  if (/task_id is required for wait action|Task not found: await-session_/i.test(output))
-    return 'JCode could not match this wait to a background task. Worker completion is unconfirmed.'
+  if (isMissingSwarmAwait(output))
+    return 'JCode could not find this swarm await reference. Do not retry that ID; check the native roster and worker reports. This error alone does not establish worker failure.'
+  if (/task_id is required for wait action/i.test(output))
+    return 'JCode needs the exact ID of a running background task. Check the native task list; swarm awaits use worker session IDs instead.'
 }
 
 export function ToolPartView({ part, occurrences = 1 }: ToolPartViewProps) {

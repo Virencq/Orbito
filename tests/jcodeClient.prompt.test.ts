@@ -262,6 +262,9 @@ describe('transparent JCode requests', () => {
     expect(automatic[0][1].prompt).toContain('use native JCode delegation by default when available')
     expect(automatic[0][1].prompt).toContain('never repeat the same invalid payload')
     expect(automatic[0][1].prompt).toContain('not bg wait or guessed await-session IDs')
+    expect(automatic[0][1].prompt).toContain('An asynchronous await acknowledgement is not a bg task or a report')
+    expect(automatic[0][1].prompt).toContain('request the specific missing report once')
+    expect(automatic[0][1].prompt).toContain('or claim success from idle status alone')
     expect(automatic[0][1].prompt).not.toContain('"action":"spawn"')
     invokeMock.mockClear()
     await prompt('native-test', 'I have duplicate projects under projects', { directInput: true })
@@ -407,6 +410,87 @@ describe('session-scoped native activity', () => {
     expect(useNativeRosters.getState().other).toBeDefined()
     expect(listenMock).toHaveBeenCalledTimes(1)
     expect(unlistenMock).not.toHaveBeenCalled()
+  })
+
+  it('reconciles a missing swarm await once, preserving the failed call and not inventing reports', async () => {
+    let callback!: (event: any) => void
+    listenMock.mockImplementation(async (_name: string, handler: (event: any) => void) => {
+      callback = handler
+      return unlistenMock
+    })
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { content: '' }
+      if (command === 'jcode_prompt') return 42
+    })
+    const client = await import('../src/utils/jcodeClient')
+    const { useNativeRosters } = await import('../src/utils/swarmRoster')
+    const onToolResult = vi.fn()
+    await client.subscribeStream('root', { onToolResult })
+    const send = (event: any, root = 'root') => callback({ payload: { sessionId: root, event } })
+    const update = (body: any, sessionId = 'root', root = 'root') =>
+      send({ method: 'session/update', params: { sessionId, update: body } }, root)
+    const failed = { sessionUpdate: 'tool_call_update', toolCallId: 'wait-1',
+      title: 'Managing background tasks', status: 'failed',
+      rawOutput: { error: 'Error: Task not found: await-session_maple_1798283604768_f1ee642a59388dc7-09291f0eb6c86776-1798283614819' } }
+
+    const response = client.prompt('root', 'Work')
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+    for (const sessionId of ['finance', 'investment', 'manufacturing']) {
+      update({ sessionUpdate: 'subagent_update', sessionId, state: { state: 'running' } })
+    }
+    update(failed)
+    update({ ...failed, toolCallId: 'wait-2' })
+    update({ sessionUpdate: 'subagent_update', sessionId: 'finance', state: { state: 'idle', stopReason: 'end_turn' } })
+    update({ sessionUpdate: 'subagent_update', sessionId: 'investment', state: { state: 'idle', stopReason: 'end_turn' } })
+    update({ sessionUpdate: 'subagent_update', sessionId: 'manufacturing', state: { state: 'idle' } })
+    send({ id: 42, result: { stopReason: 'end_turn' } })
+    await expect(response).resolves.toEqual({ text: '' })
+    expect(onToolResult).toHaveBeenCalledWith('wait-1', 'Managing background tasks', failed)
+    const roster = useNativeRosters.getState().root
+    expect(roster.workers.map(worker => worker.state.status)).toEqual(['completed', 'completed', 'pending'])
+    expect(roster.notices).toHaveLength(1)
+    expect(roster.notices[0].result).toContain('3 observed worker(s), 0 active')
+    expect(roster.notices[0].result).toContain('idle status does not confirm a deliverable')
+    expect(invokeMock.mock.calls.filter(([name]) => name === 'jcode_prompt')).toHaveLength(1)
+
+    // A later prompt must not inherit the old failure or classify quoted errors.
+    invokeMock.mockClear()
+    const next = client.prompt('root', 'Next')
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+    update(failed, 'finance')
+    update(failed, 'other', 'other')
+    update({ ...failed, status: 'completed', rawOutput: { output: failed.rawOutput.error } })
+    update({ ...failed, rawOutput: { error: 'Error: Task not found: shell-123' } })
+    send({ id: 42, result: { stopReason: 'end_turn' } })
+    await expect(next).resolves.toEqual({ text: '' })
+    expect(useNativeRosters.getState().root.notices).toHaveLength(1)
+  })
+
+  it('keeps incomplete worker protection when a missing await arrives as ACP text', async () => {
+    let callback!: (event: any) => void
+    listenMock.mockImplementation(async (_name: string, handler: (event: any) => void) => {
+      callback = handler
+      return unlistenMock
+    })
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { content: '' }
+      if (command === 'jcode_prompt') return 42
+    })
+    const { prompt } = await import('../src/utils/jcodeClient')
+    const { useNativeRosters } = await import('../src/utils/swarmRoster')
+    const response = prompt('root', 'Work')
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+    const send = (event: any) => callback({ payload: { sessionId: 'root', event } })
+    const update = (body: any) => send({ method: 'session/update', params: { sessionId: 'root', update: body } })
+    update({ sessionUpdate: 'tool_call_update', status: 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: 'Error: Task not found: await-session_worker-123' } }] })
+    update({ sessionUpdate: 'subagent_update', sessionId: 'worker', state: { state: 'running' } })
+    send({ id: 42, result: { stopReason: 'end_turn' } })
+    await expect(response).resolves.toMatchObject({ unfinishedWorkers: 1, error: expect.stringContaining('1 unfinished worker(s)') })
+    const notices = useNativeRosters.getState().root.notices
+    expect(notices).toHaveLength(1)
+    expect(notices[0].name).toBe('Incomplete native delegation')
+    expect(notices[0].result).toContain('Do not retry that ID')
   })
 
   it('reports native limits and closure details rather than asserting successful completion', async () => {
