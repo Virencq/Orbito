@@ -20,8 +20,14 @@ export async function importWorkspaceFile(file: File): Promise<string> {
   let archiveConnectors: any[] = []
   const localChats: any[] = []
   if (file.name.toLowerCase().endsWith('.zip')) {
+    if (file.size > 100 * 1024 * 1024) {
+      throw new Error('ZIP archive exceeds the 100 MB import limit.')
+    }
     zip = await JSZip.loadAsync(await file.arrayBuffer())
     const entries = Object.values(zip.files) as JSZip.JSZipObject[]
+    if (entries.length > 5000) {
+      throw new Error('ZIP archive contains too many entries to import safely.')
+    }
     const manifestEntry = entries.find((f) => !f.dir && f.name.toLowerCase() === 'manifest.json')
     if (manifestEntry) {
       try {
@@ -67,7 +73,7 @@ export async function importWorkspaceFile(file: File): Promise<string> {
           const mcpServers = data.mcpServers || data.mcp_servers
           if (mcpServers && typeof mcpServers === 'object') {
             for (const [name, config] of Object.entries(mcpServers as Record<string, any>)) {
-              if (config && typeof config === 'object' && !archiveConnectors.some((c) => c.name === name)) archiveConnectors.push({ name, type: config.url ? (config.type === 'sse' ? 'sse' : 'http') : 'stdio', command: config.command, args: config.args || [], url: config.url, disabled: false })
+              if (config && typeof config === 'object' && !archiveConnectors.some((c) => c.name === name)) archiveConnectors.push({ name, type: config.url ? (config.type === 'sse' ? 'sse' : 'http') : 'stdio', command: config.command, args: config.args || [], url: config.url, disabled: true })
             }
           }
         } catch { /* skip unrelated or non-JSON state */ }

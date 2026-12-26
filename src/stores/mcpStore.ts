@@ -420,7 +420,9 @@ export const useMCPStore = create<MCPState>()(
             invoke('mcp_secret_merge', {
               name: server.name,
               values: split.secrets,
-            }).catch(() => {});
+            }).catch((error) => {
+              console.warn(`[Orbito] Could not migrate MCP secrets for ${server.name}:`, error)
+            });
           }
           return split.config;
         });

@@ -357,13 +357,11 @@ function App() {
     if (next !== 'chat') setCodeMode(false)
     // The project instructions panel belongs to chat; close it when opening the Projects list.
     if (next === 'projects') setRightOpen(false)
-    setPage((current) => {
-      if (current === next) return current
-      setPageHistory((history) => [...history.slice(0, historyIndex + 1), next])
-      setHistoryIndex((index) => index + 1)
-      return next
-    })
-  }, [historyIndex])
+    if (page === next) return
+    setPage(next)
+    setPageHistory((history) => [...history.slice(0, historyIndex + 1), next])
+    setHistoryIndex((index) => index + 1)
+  }, [page, historyIndex])
 
   useEffect(() => { localStorage.setItem('cowork-left-width', String(leftWidth)) }, [leftWidth])
   useEffect(() => { localStorage.setItem('cowork-right-width', String(rightWidth)) }, [rightWidth])

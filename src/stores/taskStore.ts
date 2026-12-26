@@ -93,8 +93,16 @@ function loadOutputs(): Record<string, TaskOutput[]> {
 }
 
 function save(tasks: ScheduledTask[], outputs: Record<string, TaskOutput[]>) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks))
-  localStorage.setItem(OUTPUT_KEY, JSON.stringify(outputs))
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks))
+  } catch (error) {
+    console.warn('[Orbito] Could not persist scheduled tasks:', error)
+  }
+  try {
+    localStorage.setItem(OUTPUT_KEY, JSON.stringify(outputs))
+  } catch (error) {
+    console.warn('[Orbito] Could not persist task outputs:', error)
+  }
 }
 
 function nextRun(task: ScheduledTask, from = Date.now()) {

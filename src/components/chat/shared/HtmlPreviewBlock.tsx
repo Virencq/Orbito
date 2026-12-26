@@ -4,12 +4,18 @@ interface HtmlPreviewBlockProps {
   code: string
 }
 
+const PREVIEW_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`
+
 export function HtmlPreviewBlock({ code }: HtmlPreviewBlockProps) {
   const srcDoc = useMemo(() => {
-    if (code.trim().toLowerCase().startsWith('<!doctype') || code.trim().toLowerCase().startsWith('<html')) {
-      return code
+    const trimmed = code.trim().toLowerCase()
+    if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+      if (/<head[\s>]/i.test(code)) {
+        return code.replace(/<head[^>]*>/i, (match) => `${match}${PREVIEW_CSP}`)
+      }
+      return `${PREVIEW_CSP}${code}`
     }
-    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:16px;font-family:system-ui,sans-serif}</style></head><body>${code}</body></html>`
+    return `<!DOCTYPE html><html><head><meta charset="utf-8">${PREVIEW_CSP}<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:16px;font-family:system-ui,sans-serif}</style></head><body>${code}</body></html>`
   }, [code])
 
   return (

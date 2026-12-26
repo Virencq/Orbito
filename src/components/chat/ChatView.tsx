@@ -290,9 +290,11 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     streamUnsubsRef.current.set(jcodeSessionId, unsubscribe)
   }, [flushPendingText, queueTextDelta])
 
-  // Do not leave delayed stream updates behind when this chat view unmounts.
+  // Do not leave delayed stream updates or event listeners behind when this chat view unmounts.
   useEffect(() => () => {
     for (const sid of pendingTextDeltasRef.current.keys()) flushPendingText(sid)
+    for (const unsubscribe of streamUnsubsRef.current.values()) unsubscribe()
+    streamUnsubsRef.current.clear()
   }, [flushPendingText])
 
   const session = sessions.find((s) => s.id === activeSessionId)
@@ -1014,7 +1016,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                 type="button"
                 onClick={() => { if (workspaceMode === 'cowork') onOpenProjects?.() }}
                 disabled={workspaceMode !== 'cowork' || !onOpenProjects}
-                className="min-w-0 max-w-[38%] truncate text-left font-medium text-white hover:text-[#f0a078] disabled:cursor-default disabled:hover:text-white transition-colors"
+                className="min-w-0 max-w-[38%] truncate text-left font-medium text-text-secondary hover:text-accent disabled:cursor-default disabled:hover:text-text-secondary transition-colors"
                 title={workspaceMode === 'cowork' ? (activeProject?.name || 'No project selected') : (activeProject?.name || workspaceDir || 'Workspace')}
                 aria-label={workspaceMode === 'cowork' ? (activeProject?.name || 'No project selected') : (activeProject?.name || 'Workspace')}
               >
@@ -1022,8 +1024,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                   ? (activeProject?.name || 'New chat')
                   : (activeProject?.name || workspaceDir?.split(/[\\/]/).filter(Boolean).pop() || 'Workspace')}
               </button>
-              <ChevronDown size={13} className="shrink-0 rotate-[-90deg] text-white/60" />
-              <span className="min-w-0 truncate font-semibold text-white" title={session.title || 'New Chat'}>
+              <ChevronDown size={13} className="shrink-0 rotate-[-90deg] text-text-tertiary" />
+              <span className="min-w-0 truncate font-semibold text-text" title={session.title || 'New Chat'}>
                 {session.title || 'New Chat'}
               </span>
             </div>

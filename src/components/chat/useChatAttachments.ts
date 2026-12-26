@@ -104,7 +104,7 @@ export function useChatAttachments({ disabled, isStreaming }: UseChatAttachments
     setIsDragOver(false)
 
     const incoming: FileAttachment[] = []
-    const fileData = event.dataTransfer.getData('application/x-s-loop-file')
+    const fileData = event.dataTransfer.getData('application/x-orbito-file')
     if (fileData) {
       try {
         const parsed = JSON.parse(fileData) as { path?: unknown; name?: unknown }

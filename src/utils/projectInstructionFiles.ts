@@ -37,7 +37,7 @@ async function loadInstructionFiles(directory: string): Promise<ProjectInstructi
   const uniqueFiles = PROJECT_INSTRUCTION_FILE_NAMES
     .map((name) => ({ name, path: joinPath(directory, name) }))
     .filter((file, index, files) =>
-      files.findIndex((candidate) => candidate.path.toLowerCase() === file.path.toLowerCase()) === index,
+      files.findIndex((candidate) => candidate.path === file.path) === index,
     )
 
   // The files are independent optional reads. Run them concurrently to avoid
