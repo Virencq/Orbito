@@ -26,7 +26,6 @@ export interface ThemeTokens {
 export interface ColorScheme {
   id: string
   name: string
-  nameZh: string
   light: ThemeTokens
   dark: ThemeTokens
   /** Preview accent color for the scheme picker */
@@ -36,7 +35,6 @@ export interface ColorScheme {
 const terracotta: ColorScheme = {
   id: 'terracotta',
   name: 'Terracotta',
-  nameZh: '陶土色',
   previewColor: '#8b4c3c',
   light: {
     '--color-accent': '#8b4c3c',
@@ -91,7 +89,6 @@ const terracotta: ColorScheme = {
 const kleinBlue: ColorScheme = {
   id: 'klein-blue',
   name: 'Klein Blue',
-  nameZh: '克莱因蓝',
   previewColor: '#002fa7',
   light: {
     '--color-accent': '#002fa7',
@@ -146,7 +143,6 @@ const kleinBlue: ColorScheme = {
 const forestGreen: ColorScheme = {
   id: 'forest-green',
   name: 'Forest Green',
-  nameZh: '森林绿',
   previewColor: '#2d6a4f',
   light: {
     '--color-accent': '#2d6a4f',
@@ -201,7 +197,6 @@ const forestGreen: ColorScheme = {
 const sakura: ColorScheme = {
   id: 'sakura',
   name: 'Sakura',
-  nameZh: '樱花粉',
   previewColor: '#d4697a',
   light: {
     '--color-accent': '#d4697a',
@@ -256,7 +251,6 @@ const sakura: ColorScheme = {
 const midnightPurple: ColorScheme = {
   id: 'midnight-purple',
   name: 'Midnight Purple',
-  nameZh: '暗夜紫',
   previewColor: '#6b3fa0',
   light: {
     '--color-accent': '#6b3fa0',
@@ -311,7 +305,6 @@ const midnightPurple: ColorScheme = {
 const amberGold: ColorScheme = {
   id: 'amber-gold',
   name: 'Amber Gold',
-  nameZh: '琥珀金',
   previewColor: '#b87a2b',
   light: {
     '--color-accent': '#b87a2b',
@@ -366,7 +359,6 @@ const amberGold: ColorScheme = {
 const slateGray: ColorScheme = {
   id: 'slate-gray',
   name: 'Slate Gray',
-  nameZh: '岩板灰',
   previewColor: '#5b7a8c',
   light: {
     '--color-accent': '#5b7a8c',
@@ -421,7 +413,6 @@ const slateGray: ColorScheme = {
 const oceanTeal: ColorScheme = {
   id: 'ocean-teal',
   name: 'Ocean Teal',
-  nameZh: '海洋青',
   previewColor: '#0d7b7b',
   light: {
     '--color-accent': '#0d7b7b',
@@ -476,7 +467,6 @@ const oceanTeal: ColorScheme = {
 const crimson: ColorScheme = {
   id: 'crimson',
   name: 'Crimson',
-  nameZh: '赤霞红',
   previewColor: '#c1292e',
   light: {
     '--color-accent': '#c1292e',
@@ -531,7 +521,6 @@ const crimson: ColorScheme = {
 const claudeDark: ColorScheme = {
   id: 'claude-dark',
   name: 'Claude Dark',
-  nameZh: 'Claude Dark',
   previewColor: '#d97757',
   light: {
     '--color-accent': '#c15f3c',

@@ -73,7 +73,7 @@ export function detectFileCategory(fileName: string): FileCategory {
   const TEXT_EXTS = new Set(['txt', 'log', 'cfg', 'ini', 'conf', 'properties'])
   if (TEXT_EXTS.has(ext)) return 'text'
 
-  // 无扩展名的未知文件默认当文本尝试
+  // Default unknown files without an extension to plain text preview
   if (!ext) return 'text'
 
   return 'binary'

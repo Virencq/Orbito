@@ -14,9 +14,7 @@ export default defineConfig({
       exclude: [
         'src/**/*.d.ts',
         'src/types/**',
-        'src/i18n/**',
         'src/main.tsx',
-        'src/pet-main.tsx',
         'src/vite-env.d.ts',
       ],
     },

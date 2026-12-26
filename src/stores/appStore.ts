@@ -195,7 +195,7 @@ export const useAppStore = create<AppState>()(
       fileTreeVersion: 0,
       handsfreeEnabled: false,
       githubMirror: '',
-      npmRegistryMirror: 'https://registry.npmmirror.com',
+      npmRegistryMirror: 'https://registry.npmjs.org',
       companion: null,
 
       // ---- Database actions ----

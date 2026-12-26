@@ -1,5 +1,7 @@
 # Snotra Security Model
 
+> **Historical document:** Describes the removed Snotra/`pi-server` architecture, not the current JCode ACP (`jcode acp`) desktop workspace. Kept for reference only.
+
 Status: accepted baseline for the security/runtime roadmap  
 Scope: desktop app, `pi-server`, tools, MCP, scheduled tasks, platform replies,
 Goal Loop, and sub-agents

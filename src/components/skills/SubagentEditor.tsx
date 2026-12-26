@@ -63,8 +63,6 @@ export function SubagentEditor({ projectDir }: SubagentEditorProps) {
 
   useEffect(() => {
     void loadRuns()
-    const interval = window.setInterval(() => void loadRuns(), 3000)
-    return () => window.clearInterval(interval)
   }, [loadRuns])
 
   const resetForm = () => {

@@ -1,5 +1,7 @@
 # Durable Unattended Approvals
 
+> **Historical document:** Describes the removed Snotra/`pi-server` architecture, not the current JCode ACP (`jcode acp`) desktop workspace. Kept for reference only.
+
 Scheduled tasks, Goal Loop runs, and platform auto-replies use durable approvals.
 When an unattended surface reaches an `approval-required` policy decision, Snotra:
 

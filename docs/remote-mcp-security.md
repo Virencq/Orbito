@@ -1,5 +1,7 @@
 # Remote MCP security and authorization
 
+> **Historical document:** Describes the removed Snotra/`pi-server` architecture, not the current JCode ACP (`jcode acp`) desktop workspace. Kept for reference only.
+
 Snotra supports remote MCP servers through modern Streamable HTTP with legacy
 HTTP+SSE fallback. Remote tools remain `external` and require approval by default.
 

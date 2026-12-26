@@ -1,5 +1,7 @@
 # Tool Security Metadata
 
+> **Historical document:** Describes the removed Snotra/`pi-server` architecture, not the current JCode ACP (`jcode acp`) desktop workspace. Kept for reference only.
+
 Every executable tool must resolve to security metadata before Snotra runs it.
 Built-in tools are covered by the exact-name registry in `tool-security.mjs`. MCP
 tools are always treated as external actions and default to approval.

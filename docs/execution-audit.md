@@ -1,5 +1,7 @@
 # Execution Audit Trail
 
+> **Historical document:** Describes the removed Snotra/`pi-server` architecture, not the current JCode ACP (`jcode acp`) desktop workspace. Kept for reference only.
+
 Snotra writes security-sensitive execution events to:
 
 `{application-data}/audit/events.jsonl`
