@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - test101
+      - main
     paths:
       - 'src-tauri/**'
       - 'src/**'
@@ -20,10 +20,8 @@ jobs:
   build-deb:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout test101
+      - name: Check out repository
         uses: actions/checkout@v4
-        with:
-          ref: test101
 
       - name: Install Linux build dependencies
         run: |
