@@ -4,7 +4,7 @@
  *
  * Flow:
  *   1. Read version from tauri.conf.json
- *   2. npm run build        (tsc + vite + pack pi-server.zip)
+ *   2. npm run build        (tsc + vite)
  *   3. npm run tauri:build  (Rust release + NSIS + MSI)
  *   4. Locate installer artifacts under src-tauri/target/release/bundle
  *   5. Authenticate gh via cached git credential (GH_TOKEN, no interactive login)
@@ -120,7 +120,7 @@ function locateInstallers() {
 }
 
 function buildAll() {
-  console.log('[publish] step 1/4: npm run build (tsc + vite + pack pi-server.zip)')
+  console.log('[publish] step 1/4: npm run build (tsc + vite)')
   const r1 = run('npm run build')
   if (r1.status !== 0) { console.error('[publish] npm run build failed'); process.exit(1) }
 
@@ -165,19 +165,15 @@ function ghToken() {
 function defaultNotes(version) {
   return `## Orbito v${version}
 
-### 安装包
+### Installers
 
-- **NSIS**: \`Orbito_${version}_x64-setup.exe\` — per-user installation, no administrator rights required; installs by default to \`%LOCALAPPDATA%\\Orbito\`
-- **MSI**: \`Orbito_${version}_x64_en-US.msi\` — 系统级安装
+- **NSIS**: \`Orbito_${version}_x64-setup.exe\` — per-user installation, no administrator rights required; installs to \`%LOCALAPPDATA%\\Orbito\` by default
+- **MSI**: \`Orbito_${version}_x64_en-US.msi\` — machine-wide Windows installer
 
-### 首次启动
-
-安装包内嵌 \`pi-server.zip\`,首次启动时由应用自动解压到安装目录并拉起 pi-server(本地 4096 端口)。无需额外配置。
-
-### 系统要求
+### Requirements
 
 - Windows 10/11 x64
-- 首启需写入权限(解压 pi-server.zip 到安装目录)
+- Installed JCode CLI (used via \`jcode acp\`)
 `
 }
 

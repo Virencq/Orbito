@@ -33,7 +33,7 @@ export function MessageActionBar({
   onEdit,
   onDelete,
 }: MessageActionBarProps) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   return (
     <div
       className={`flex items-center gap-2 mt-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150 ${
@@ -49,7 +49,7 @@ export function MessageActionBar({
       {content && speakable && (
         <SpeechButton
           text={content}
-          label={i18n.resolvedLanguage?.startsWith('zh') ? '朗读' : 'Speak'}
+          label="Speak"
         />
       )}
       {editable && onEdit && (

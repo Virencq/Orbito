@@ -9,7 +9,6 @@ import { MCPSettings } from '../mcp'
 import { SkillSettings } from '../skills'
 import { WebSearchSettings } from '../websearch'
 import { ScrollShadow } from "@heroui/react"
-import i18n from '../../i18n'
 import { COLOR_SCHEMES } from '../../themes'
 import { ClaudeLocalImport } from '../workspace/ClaudeLocalImport'
 import { ImportLibraryButton } from '../workspace/WorkspaceLibraryPage'
@@ -256,7 +255,7 @@ function JCodeRuntimeSettings() {
 }
 
 export function SettingsModal({ onClose, initialTab = 'provider', open = true }: SettingsModalProps) {
-  const { theme, setTheme, colorScheme, setColorScheme, locale, setLocale } = useAppStore()
+  const { theme, setTheme, colorScheme, setColorScheme } = useAppStore()
   const [activeTab, setActiveTab] = useState(initialTab)
   const [smartPrompt, setSmartPrompt] = useState(smartPromptEnabled)
 
@@ -485,7 +484,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                               <span className={`text-[13px] font-semibold truncate block ${
                                 colorScheme === scheme.id ? 'text-accent' : 'text-text'
                               }`}>
-                                {locale.startsWith('zh') ? scheme.nameZh : scheme.name}
+                                {scheme.name}
                               </span>
                               <span className="text-[10px] text-text-tertiary truncate mt-0.5 block">
                                 {scheme.name}
@@ -504,24 +503,11 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                         <span className="section-eyebrow">Language</span>
                       </div>
                       <div className="flex gap-3">
-                        {['en', 'zh'].map((l) => (
-                          <button
-                            key={l}
-                            onClick={() => {
-                              setLocale('en')
-                              i18n.changeLanguage('en')
-                            }}
-                            className={`flex-1 py-3 px-4 rounded-lg border text-center transition-colors duration-150 ${
-                              locale === l
-                                ? 'border-accent bg-accent-subtle'
-                                : 'border-border hover:border-accent/30 bg-surface'
-                            }`}
-                          >
-                            <span className={`text-[13px] font-semibold block ${locale === l ? 'text-accent' : 'text-text'}`}>
-                              English
-                            </span>
-                          </button>
-                        ))}
+                        <div className="flex-1 py-3 px-4 rounded-lg border border-accent bg-accent-subtle text-center">
+                          <span className="text-[13px] font-semibold block text-accent">
+                            English
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>

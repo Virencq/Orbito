@@ -58,11 +58,11 @@ export function SkillSettings() {
         <div>
           <h3 className="text-2xl font-bold tracking-tight text-[var(--color-text)]">{t('skills.title')}</h3>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            <span className="font-semibold text-[var(--color-accent)]">{enabledCount}</span> {t('skills.activeCount', { n: enabledCount, m: skills.length })}
+            {t('skills.activeCount', { count: enabledCount })} ({skills.length} total)
           </p>
           {lastScanTime && (
             <p className="text-[10px] text-[var(--color-text-tertiary)] mt-1 opacity-60">
-              {t('skills.lastScan')}: {new Date(lastScanTime).toLocaleString()}
+              {t('skills.lastScan', { time: new Date(lastScanTime).toLocaleString() })}
             </p>
           )}
           {scanError && (

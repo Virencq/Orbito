@@ -255,9 +255,8 @@ function quoteBindgenPath(value) {
 }
 
 function windowsNativeEnvironment() {
-  // Cowork's desktop runtime does not require the optional S-Loop speech/voice
-  // native crate. Keep this wrapper focused on launching Tauri and do not make
-  // LLVM/libclang a prerequisite for the main application build.
+  // src-tauri/Cargo.toml depends on the local s-loop-speech crate directly.
+  // Keep this wrapper focused on standalone MSVC/Ninja discovery on Windows.
   const msvcupEnvironment = findMsvcupEnvironment();
   if (!msvcupEnvironment) {
     return { ...process.env };
