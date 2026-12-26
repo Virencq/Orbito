@@ -24,6 +24,7 @@ export interface MCPServerConfig {
   toolFilter?: MCPToolFilter;
   hasStoredSecrets?: boolean;
   disabled?: boolean;
+  nativeConfigured?: boolean;
 }
 
 export interface MCPTool {
@@ -41,7 +42,7 @@ export interface MCPResource {
 
 export interface MCPServerStatus {
   name: string;
-  status: 'connected' | 'connecting' | 'auth-required' | 'error' | 'disabled';
+  status: 'connected' | 'connecting' | 'auth-required' | 'error' | 'disabled' | 'configured';
   error?: string;
   authorizationUrl?: string;
   transport?: 'streamable-http' | 'sse';

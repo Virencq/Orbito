@@ -1,4 +1,4 @@
-use std::{process::Command, sync::Arc};
+use std::{process::Command, sync::{Arc, OnceLock}};
 
 use s_loop_speech::{Dictation, DownloadProgress};
 use serde::Serialize;
@@ -37,34 +37,49 @@ fn status(dictation: &Dictation) -> VoiceInputStatus {
 }
 
 #[cfg(target_os = "windows")]
+fn configure_no_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+}
+
+#[cfg(target_os = "windows")]
 fn compatibility() -> (bool, String, Option<String>) {
-    let version = Command::new("cmd")
-        .args(["/C", "ver"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .unwrap_or_else(|| "Windows (unknown version)".to_owned());
-    let build = version
-        .split(|character: char| !character.is_ascii_digit() && character != '.')
-        .find(|part| part.matches('.').count() >= 2)
-        .and_then(|part| part.split('.').nth(2))
-        .and_then(|part| part.parse::<u32>().ok())
-        .unwrap_or(0);
-    let x64 = std::env::consts::ARCH == "x86_64";
-    let supported = x64 && build >= 19_045;
-    let reason = if !x64 {
-        Some("Voice input currently requires a 64-bit x64 Windows PC.".to_owned())
-    } else if build < 19_045 {
-        Some("Voice input requires Windows 10 22H2 or Windows 11.".to_owned())
-    } else {
-        None
-    };
-    (
-        supported,
-        format!("{version} · {}", std::env::consts::ARCH),
-        reason,
-    )
+    // The Windows version probe launches cmd.exe, which can take noticeable time.
+    // Cache its result so opening Voice Input repeatedly does not spawn a shell each time.
+    static COMPATIBILITY: OnceLock<(bool, String, Option<String>)> = OnceLock::new();
+    COMPATIBILITY
+        .get_or_init(|| {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ver"]);
+            configure_no_console(&mut command);
+            let version = command
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+                .unwrap_or_else(|| "Windows (unknown version)".to_owned());
+            let build = version
+                .split(|character: char| !character.is_ascii_digit() && character != '.')
+                .find(|part| part.matches('.').count() >= 2)
+                .and_then(|part| part.split('.').nth(2))
+                .and_then(|part| part.parse::<u32>().ok())
+                .unwrap_or(0);
+            let x64 = std::env::consts::ARCH == "x86_64";
+            let supported = x64 && build >= 19_045;
+            let reason = if !x64 {
+                Some("Voice input currently requires a 64-bit x64 Windows PC.".to_owned())
+            } else if build < 19_045 {
+                Some("Voice input requires Windows 10 22H2 or Windows 11.".to_owned())
+            } else {
+                None
+            };
+            (
+                supported,
+                format!("{version} · {}", std::env::consts::ARCH),
+                reason,
+            )
+        })
+        .clone()
 }
 
 #[cfg(target_os = "macos")]
@@ -117,8 +132,16 @@ pub fn initialize(app: &tauri::App) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn get_dictation_status(state: tauri::State<Arc<Dictation>>) -> VoiceInputStatus {
-    status(&state)
+pub async fn get_dictation_status(
+    state: tauri::State<'_, Arc<Dictation>>,
+) -> Result<VoiceInputStatus, String> {
+    // Compatibility detection may launch a Windows process on its first call.
+    // Keep that work off Tauri's command/UI thread so opening Voice Input cannot
+    // freeze the window while the OS probe completes.
+    let dictation = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || status(&dictation))
+        .await
+        .map_err(|error| format!("Could not read dictation status: {error}"))
 }
 
 #[tauri::command]

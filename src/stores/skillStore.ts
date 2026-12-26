@@ -123,7 +123,11 @@ export const useSkillStore = create<SkillState>()(
       /// Delete skill from disk, then rescan. Agents referencing it are cleaned up.
       removeSkill: async (name) => {
         const skill = get().skills.find((s) => s.name === name);
-        // Clean up stale agent references first
+        if (!skill?.location || skill.location === 'builtin') {
+          throw new Error('Cannot verify the selected skill. Rescan skills first.');
+        }
+        // A refused or failed deletion must leave agent assignments intact.
+        await invoke('delete_skill_files', { skillName: name, skillPath: skill.location });
         try {
           const agentStore = useAgentStore.getState();
           for (const agent of agentStore.agents) {
@@ -132,11 +136,6 @@ export const useSkillStore = create<SkillState>()(
             }
           }
         } catch { /* agent store may not be loaded yet */ }
-        // Await disk deletion, then rescan
-        await invoke('delete_skill_files', {
-          skillName: name,
-          skillPath: skill?.location ?? null,
-        });
         await get().refreshSkills();
       },
 

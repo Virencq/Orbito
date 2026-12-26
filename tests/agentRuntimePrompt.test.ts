@@ -5,7 +5,7 @@ import {
 } from '../src/utils/agentRuntime'
 
 describe('agent runtime prompt', () => {
-  it('places enabled skills in the system prompt once', () => {
+  it('includes only the body of a specifically requested skill', () => {
     const skills = formatAgentSkillsBlock([{
       name: 'review',
       description: 'Review code',
@@ -17,8 +17,11 @@ describe('agent runtime prompt', () => {
     const prompt = assembleAgentRuntimePrompt('## Identity\nYou are S-Loop.', skills)
 
     expect(prompt).toContain('## Identity')
-    expect(prompt).toContain('## Active Skills')
-    expect(prompt.match(/Check correctness before answering\./g)).toHaveLength(1)
+    expect(prompt).not.toContain('## Available Skills')
+    expect(prompt).toContain('## Requested skill: review')
+    expect(prompt).toContain('Check correctness before answering.')
+    expect(prompt).not.toContain('Available Skills')
+    
   })
 
   it('does not emit an empty skills section', () => {

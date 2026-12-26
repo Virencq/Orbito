@@ -73,6 +73,8 @@ export const speakVoiceConversationResponse = async (markdown: string) => {
   }
   setVoiceConversationState('speaking')
   try {
+    // Prevent any pending OS/Web Speech utterance from overlapping Kokoro.
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel()
     await speakText(text, 1, useAppStore.getState().kokoroSpeakerId)
     return true
   } catch (reason) {

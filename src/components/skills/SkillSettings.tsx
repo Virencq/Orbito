@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { open } from '@tauri-apps/plugin-dialog';
+import { confirm, open } from '@tauri-apps/plugin-dialog';
 import {
   Sparkles,
   Plus,
@@ -171,7 +171,17 @@ export function SkillSettings() {
                 setExpandedSkill(expandedSkill === skill.name ? null : skill.name)
               }
               onToggle={() => toggleSkill(skill.name)}
-              onRemove={() => removeSkill(skill.name)}
+              onRemove={async () => {
+                try {
+                  const approved = await confirm(
+                    `Delete the entire skill folder for "${skill.name}" and all its contents?\n\n${skill.location}`,
+                    { title: 'Remove skill', kind: 'warning' },
+                  );
+                  if (approved) await removeSkill(skill.name);
+                } catch (error) {
+                  setDropError(error instanceof Error ? error.message : String(error));
+                }
+              }}
             />
           ))}
         </div>

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import {
   cancelRealtimeVoice,
@@ -22,23 +22,8 @@ describe('real-time voice command boundary', () => {
     vi.mocked(invoke).mockResolvedValue(undefined)
   })
 
-  it('cancels browser Windows speech before Kokoro starts and when Stop is requested', async () => {
-    const cancel = vi.fn()
-    Object.defineProperty(window, 'speechSynthesis', {
-      configurable: true,
-      value: { cancel },
-    })
-
-    await speakText('hello')
-    expect(cancel).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith('speak_text', {
-      text: 'hello',
-      speed: 1,
-      speakerId: 47,
-    })
-
-    await stopSpeaking()
-    expect(cancel).toHaveBeenCalledTimes(2)
+  afterEach(() => {
+    vi.unstubAllGlobals()
   })
 
   it('maps model, speech, and streaming operations to Tauri', async () => {
@@ -46,7 +31,7 @@ describe('real-time voice command boundary', () => {
     await downloadVoiceAsset('streaming-asr', 'https://mirror.example/')
     await cancelVoiceAssetDownload()
     await deleteVoiceAsset('vad')
-    await speakText('hello', 1.1, 52)
+    await speakText('hello', 1.1)
     await stopSpeaking()
     await startRealtimeVoice()
     await stopRealtimeVoice()
@@ -63,12 +48,28 @@ describe('real-time voice command boundary', () => {
       ],
       ['cancel_voice_asset_download'],
       ['delete_voice_asset', { kind: 'vad' }],
-      ['speak_text', { text: 'hello', speed: 1.1, speakerId: 52 }],
+      ['speak_text', { text: 'hello', speed: 1.1, speakerId: 26 }],
       ['stop_speaking'],
       ['start_realtime_voice'],
       ['stop_realtime_voice'],
       ['cancel_realtime_voice'],
     ])
+  })
+
+  it('cancels browser speech before Kokoro starts and when Stop is requested', async () => {
+    const cancel = vi.fn()
+    vi.stubGlobal('window', { speechSynthesis: { cancel } })
+
+    await speakText('hello')
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('speak_text', {
+      text: 'hello',
+      speed: 1,
+      speakerId: 26,
+    })
+
+    await stopSpeaking()
+    expect(cancel).toHaveBeenCalledTimes(2)
   })
 
   it('requires sustained cleaned speech before interrupting playback', () => {

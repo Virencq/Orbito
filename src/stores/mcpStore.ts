@@ -65,7 +65,7 @@ interface MCPState {
   addServer: (config: MCPServerConfig) => void;
   updateServer: (name: string, config: Partial<MCPServerConfig>) => void;
   removeServer: (name: string) => void;
-  toggleServer: (name: string) => void;
+  toggleServer: (name: string) => Promise<void>;
 
   // Status
   setServerStatus: (name: string, status: Partial<MCPServerStatus>) => void;
@@ -152,27 +152,18 @@ export const useMCPStore = create<MCPState>()(
         });
       },
 
-      toggleServer: (name) => {
-        const { servers } = get();
-        const server = servers.find((s) => s.name === name);
+      toggleServer: async (name) => {
+        const server = get().servers.find((s) => s.name === name);
         if (!server) return;
-
-        const wasDisabled = !!server.disabled;
-
-        set((state) => ({
-          servers: state.servers.map((s) =>
-            s.name === name ? { ...s, disabled: !s.disabled } : s
-          ),
-        }));
-
-        if (wasDisabled) {
-          // Was disabled, now enabling → connect
-          get().connectServer(name);
-        } else {
-          // Was enabled, now disabling → disconnect
-          get().setServerStatus(name, { status: 'disabled', tools: [], resources: [] });
-          get().disconnectServer(name).catch(() => {});
+        const disabled = !server.disabled;
+        if (server.nativeConfigured) {
+          await invoke('jcode_set_mcp_disabled', { name, disabled });
         }
+        set((state) => ({
+          servers: state.servers.map((s) => s.name === name ? { ...s, disabled } : s),
+        }));
+        get().setServerStatus(name, { status: disabled ? 'disabled' : 'configured', error: undefined, tools: [], resources: [] });
+        if (disabled && !server.nativeConfigured) await get().disconnectServer(name);
       },
 
       setServerStatus: (name, status) => {
@@ -292,6 +283,11 @@ export const useMCPStore = create<MCPState>()(
           return;
         }
 
+        if (server.nativeConfigured) {
+          await get().refreshAllServers(true);
+          return;
+        }
+
         // stdio: refresh via Rust backend
         try {
           const status = await invoke<RustMCPServerStatus>('mcp_get_status', { name });
@@ -303,8 +299,7 @@ export const useMCPStore = create<MCPState>()(
             get().setServerStatus(name, { tools: mapRustTools(tools || []) });
           }
         } catch {
-          // Not connected, try to connect
-          get().connectServer(name);
+          get().setServerStatus(name, { status: 'configured', tools: [], resources: [] });
         }
       },
 
@@ -320,8 +315,13 @@ export const useMCPStore = create<MCPState>()(
             if (rawServers && typeof rawServers === 'object' && !Array.isArray(rawServers)) {
               const currentNames = new Set(get().servers.map((server) => server.name));
               for (const [name, raw] of Object.entries(rawServers as Record<string, unknown>)) {
-                if (currentNames.has(name) || !raw || typeof raw !== 'object') continue;
+                if (!raw || typeof raw !== 'object') continue;
                 const item = raw as Record<string, unknown>;
+                const disabled = item.disabled === true || item.enabled === false;
+                if (currentNames.has(name)) {
+                  get().updateServer(name, { disabled, nativeConfigured: true });
+                  continue;
+                }
                 const type = item.type === 'http' || item.type === 'sse' ? item.type : 'stdio';
                 const command = typeof item.command === 'string' ? item.command : undefined;
                 // JCode stdio entries need a command to be usable in Cowork.
@@ -334,7 +334,8 @@ export const useMCPStore = create<MCPState>()(
                   ...(typeof item.url === 'string' ? { url: item.url } : {}),
                   ...(item.env && typeof item.env === 'object' && !Array.isArray(item.env) ? { env: item.env as Record<string, string> } : {}),
                   ...(item.headers && typeof item.headers === 'object' && !Array.isArray(item.headers) ? { headers: item.headers as Record<string, string> } : {}),
-                  disabled: false,
+                  disabled,
+                  nativeConfigured: true,
                 };
                 await get().installRemoteServer(config, false);
                 currentNames.add(name);
@@ -363,7 +364,9 @@ export const useMCPStore = create<MCPState>()(
         // JCode currently supports stdio MCP servers only. Mark configured
         // remote entries explicitly instead of probing a removed sidecar.
         for (const server of enabledServers) {
-          if (server.type === 'sse' || server.type === 'http') {
+          if (server.nativeConfigured) {
+            statusMap[server.name] = { name: server.name, status: 'configured', tools: [], resources: [] };
+          } else if (server.type === 'sse' || server.type === 'http') {
             statusMap[server.name] = {
               name: server.name,
               status: 'error',

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
+import { totalmem } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -371,6 +372,20 @@ try {
     process.platform === "win32"
       ? windowsNativeEnvironment()
       : { ...process.env };
+  // Prevent native compilation from exhausting Windows RAM/commit on
+  // smaller development machines. Explicit user overrides remain respected.
+  if (process.platform === "win32" && !environment.CARGO_BUILD_JOBS) {
+    environment.CARGO_BUILD_JOBS = "2";
+  }
+  // Vite inherits this environment through Tauri's beforeBuildCommand.
+  // Preserve explicit heap settings; avoid imposing a large heap on small PCs.
+  if (process.platform === "win32" && command === "tauri" &&
+      commandArguments[0] === "build" &&
+      !/--max[-_]old[-_]space[-_]size(?:[=\s]|$)/.test(environment.NODE_OPTIONS ?? "")) {
+    const heapMiB = Math.min(4096, Math.max(1024, Math.floor(totalmem() / 1048576 / 3)));
+    environment.NODE_OPTIONS = [environment.NODE_OPTIONS, `--max-old-space-size=${heapMiB}`].filter(Boolean).join(" ");
+    console.log(`[native-env] Node build heap limit: ${heapMiB} MiB`);
+  }
   const resolved = resolveCommand(command, commandArguments);
   const child = spawn(resolved.executable, resolved.args, {
     cwd: repositoryRoot,

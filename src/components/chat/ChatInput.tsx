@@ -1,17 +1,19 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
+import { createPortal } from 'react-dom'
+import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Send, Square, X, File, Folder, Paperclip, FolderPlus, Mic, LoaderCircle, AudioLines, PhoneCall } from 'lucide-react'
 import { TextField, TextArea } from "@heroui/react"
 import { Button, Card } from '../ui'
 import { useChatAttachments } from './useChatAttachments'
 import { useSkillStore } from '../../stores/skillStore'
+import { useAppStore } from '../../stores/appStore'
 import { JCodeModelControls } from '../settings/JCodeModelControls'
 import {
   cancelDictation,
   getDictationLevel,
   getDictationStatus,
   isTauriRuntime,
-  openVoiceInputSettings,
   startDictation,
   stopDictation,
   type VoiceInputStatus,
@@ -41,7 +43,12 @@ export interface ImageAttachment {
   mimeType: string
 }
 
+// Keep unsent text in memory only, across project and workspace switches.
+const drafts = new Map<string, string>()
+
 interface ChatInputProps {
+  canSubmit?: () => boolean
+  draftKey?: string
   onSubmit: (content: string, images?: ImageAttachment[]) => void
   onAbort?: () => void
   isStreaming?: boolean
@@ -58,10 +65,18 @@ export function ChatInput({
   disabled = false,
   placeholder,
   variant = 'default',
+  draftKey,
+  canSubmit,
   draftValue = null,
 }: ChatInputProps) {
   const { t, i18n } = useTranslation()
-  const [input, setInput] = useState('')
+  const handsfreeEnabled = useAppStore((state) => state.handsfreeEnabled)
+  const [input, setInput] = useState(() => draftKey ? drafts.get(draftKey) ?? '' : '')
+  useLayoutEffect(() => {
+    if (!draftKey) return
+    if (input) drafts.set(draftKey, input)
+    else drafts.delete(draftKey)
+  }, [draftKey, input])
   const {
     attachments,
     isDragOver,
@@ -84,9 +99,10 @@ export function ChatInput({
   const slashMatch = input.match(/(?:^|\s)\/([\w-]*)$/)
   const slashQuery = slashMatch?.[1]?.toLowerCase() ?? ''
   const slashSuggestions = slashMatch
-    ? skills.filter((skill) => skill.name.toLowerCase().includes(slashQuery)).slice(0, 8)
+    ? skills.filter((skill) => skill.name.toLowerCase().includes(slashQuery))
     : []
   const showSlashSuggestions = !!slashMatch && slashSuggestions.length > 0
+  useEffect(() => setActiveSkillSuggestion(0), [slashQuery])
   const addMenuRef = useRef<HTMLDivElement>(null)
   const [dictation, setDictation] = useState<VoiceInputStatus | null>(null)
   const [dictationRuntimeAvailable, setDictationRuntimeAvailable] = useState<boolean | null>(null)
@@ -131,7 +147,7 @@ export function ChatInput({
 
   const submitWithAttachments = useCallback(() => {
     if (dictation?.recording || dictationBusy || realtimeMode || realtimeBusy) return
-    if (!input.trim() && attachments.length === 0) return
+    if (disabled || isStreaming || canSubmit?.() === false || (!input.trim() && attachments.length === 0)) return
 
     const parts: string[] = []
     const images: ImageAttachment[] = []
@@ -149,10 +165,11 @@ export function ChatInput({
     if (userText) parts.push(userText)
 
     clearAttachments()
+    if (draftKey) drafts.delete(draftKey)
 
     onSubmit(parts.join('\n'), images.length > 0 ? images : undefined)
     setInput('')
-  }, [input, attachments, onSubmit, clearAttachments, dictation?.recording, dictationBusy, realtimeMode, realtimeBusy])
+  }, [input, attachments, onSubmit, clearAttachments, disabled, isStreaming, draftKey, canSubmit, dictation?.recording, dictationBusy, realtimeMode, realtimeBusy])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -210,6 +227,7 @@ export function ChatInput({
   }, [])
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [skillPickerStyle, setSkillPickerStyle] = useState<CSSProperties>({})
 
   useEffect(() => {
     if (draftValue !== null && draftValue !== undefined) {
@@ -338,9 +356,15 @@ export function ChatInput({
         }
 
         if (realtimeModeRef.current === 'dictation') {
-          setInput((draft) =>
-            draft.trim() ? `${draft.trimEnd()} ${transcript}` : transcript,
-          )
+          // Submit each completed live-caption utterance without requiring Send.
+          // If JCode is already responding, keep the transcript in the composer.
+          if (event.turnComplete && !isStreamingRef.current) {
+            onSubmitRef.current(transcript)
+          } else {
+            setInput((draft) =>
+              draft.trim() ? `${draft.trimEnd()} ${transcript}` : transcript,
+            )
+          }
         }
         return
       }
@@ -471,7 +495,7 @@ export function ChatInput({
       }
       const current = dictation || await getDictationStatus()
       if (!current.supported || !current.modelVerified || !current.testPassed) {
-        openVoiceInputSettings()
+        setDictationError('Voice feature is not ready. Open Settings → Voice Input to install or verify the required components.')
         return
       }
       setDictationBusy(true)
@@ -511,7 +535,7 @@ export function ChatInput({
         !voiceAsset(current, 'streaming-asr')?.installed ||
         !voiceAsset(current, 'vad')?.installed
       ) {
-        openVoiceInputSettings()
+        setDictationError('Required voice models are missing. Open Settings → Voice Input to install them.')
         return
       }
       turnSubmittedRef.current = false
@@ -556,7 +580,7 @@ export function ChatInput({
       !voiceAsset(current, 'vad')?.installed ||
       !voiceAsset(current, 'tts')?.installed
     ) {
-      openVoiceInputSettings()
+      setDictationError('Voice conversation needs Streaming captions, Voice activity detection, and Text-to-speech. Install missing models in Settings → Voice Input.')
       return
     }
 
@@ -576,6 +600,59 @@ export function ChatInput({
       setRealtimeBusy(false)
     }
   }
+
+  const toggleConversationRef = useRef(toggleConversation)
+  toggleConversationRef.current = toggleConversation
+  const handsfreeStartedRef = useRef(false)
+  const handsfreeStartingRef = useRef(false)
+
+  useEffect(() => {
+    const onHandsfreeToggle = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: boolean }>).detail
+      if (!detail || typeof detail.enabled !== 'boolean') return
+      if (!detail.enabled) {
+        handsfreeStartedRef.current = false
+        handsfreeStartingRef.current = false
+        if (getVoiceConversation().active) {
+          setVoiceConversation(false)
+          realtimeModeRef.current = null
+          setRealtimeMode(null)
+          setRealtimePartial('')
+          setRealtimeLevel(0)
+          void Promise.all([
+            cancelRealtimeVoice().catch(() => undefined),
+            stopSpeaking().catch(() => undefined),
+          ])
+        }
+      }
+    }
+    window.addEventListener('orbito:handsfree-toggle', onHandsfreeToggle)
+    return () => window.removeEventListener('orbito:handsfree-toggle', onHandsfreeToggle)
+  }, [])
+
+  useEffect(() => {
+    if (!handsfreeEnabled) {
+      handsfreeStartedRef.current = false
+      handsfreeStartingRef.current = false
+      return
+    }
+    if (
+      handsfreeStartedRef.current ||
+      handsfreeStartingRef.current ||
+      !isTauriRuntime() ||
+      voiceRuntimeAvailable !== true
+    ) return
+
+    // Wait until runtime status has loaded before attempting the automatic start.
+    // A failed/missing-assets attempt must not permanently consume the one-shot guard.
+    handsfreeStartingRef.current = true
+    void toggleConversationRef.current()
+      .catch((reason) => setDictationError(String(reason)))
+      .finally(() => {
+        handsfreeStartingRef.current = false
+        handsfreeStartedRef.current = getVoiceConversation().active
+      })
+  }, [handsfreeEnabled, voiceRuntimeAvailable, voiceRuntime, conversationReady])
 
   // Auto-resize logic
   // Keep an empty/reopened composer compact. HeroUI can retain the previous
@@ -603,6 +680,22 @@ export function ChatInput({
   }, [input, variant])
 
   const isHero = variant === 'hero'
+  useLayoutEffect(() => {
+    if (!showSlashSuggestions) return
+    const updatePosition = () => {
+      const rect = textareaRef.current?.getBoundingClientRect()
+      if (!rect) return
+      const maxHeight = Math.max(120, Math.min(560, window.innerHeight * 0.65, rect.top - 16))
+      setSkillPickerStyle({ position: 'fixed', left: Math.max(8, rect.left), top: Math.max(8, rect.top - maxHeight - 8), width: Math.min(Math.max(rect.width, 280), window.innerWidth - 16), maxHeight, zIndex: 9999 })
+    }
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [showSlashSuggestions, slashSuggestions.length])
   const voiceReady = !!dictation?.supported && !!dictation?.modelVerified && !!dictation?.testPassed
   const recordingTime = `${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}`
 
@@ -642,8 +735,8 @@ export function ChatInput({
           )}
 
           <div className="flex flex-col">
-            {showSlashSuggestions && (
-              <div role="listbox" aria-label="Skill suggestions" className="absolute bottom-[76px] left-3 z-[90] flex max-h-[min(320px,45vh)] w-[min(360px,calc(100%-24px))] flex-col overflow-y-auto overscroll-contain rounded-xl border border-border bg-surface shadow-xl">
+            {showSlashSuggestions && createPortal(
+              <div role="listbox" aria-label="Skill suggestions" style={skillPickerStyle} className="flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-border bg-surface shadow-xl">
                 <div className="sticky top-0 z-10 shrink-0 border-b border-border bg-surface px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">Skills · ↑↓ to navigate · Enter to select</div>
                 {slashSuggestions.map((skill, index) => (
                   <button
@@ -664,7 +757,8 @@ export function ChatInput({
                     <span className="line-clamp-1 text-[11px] text-text-tertiary">{skill.description}</span>
                   </button>
                 ))}
-              </div>
+              </div>,
+              document.body
             )}
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-2 px-4 pt-3 pb-1 animate-fade-in">
@@ -744,7 +838,7 @@ export function ChatInput({
               <TextField
                 value={input}
                 onChange={setInput}
-                isDisabled={disabled || isStreaming || !!dictation?.recording || dictationBusy || !!realtimeMode || realtimeBusy}
+                isDisabled={disabled || !!dictation?.recording || dictationBusy || !!realtimeMode || realtimeBusy}
                 className={`w-full selection:bg-accent/20 ${isHero ? "cowork-hero-input" : ""}`}
               >
                 <TextArea
@@ -854,6 +948,31 @@ export function ChatInput({
                     </div>
                     <div className="flex items-center gap-2">
                       <JCodeModelControls compact />
+                      {isTauriRuntime() && (
+                        <>
+                          <Button type="button" variant={dictation?.recording ? 'danger' : 'secondary'} size="icon"
+                            aria-label={dictation?.recording ? 'Stop dictation' : 'Start dictation'}
+                            title={dictation?.recording ? 'Stop and transcribe' : 'Local voice input'}
+                            isDisabled={dictationBusy || disabled || isStreaming || !!realtimeMode || realtimeBusy || dictationRuntimeAvailable === false}
+                            onClick={() => void toggleDictation()} className="w-8 h-8 rounded-lg">
+                            {dictationBusy ? <LoaderCircle size={16} className="animate-spin" /> : dictation?.recording ? <Square size={14} fill="currentColor" /> : <Mic size={16} />}
+                          </Button>
+                          <Button type="button" variant={realtimeMode === 'dictation' ? 'danger' : 'secondary'} size="icon"
+                            aria-label={realtimeMode === 'dictation' ? 'Stop live captions' : 'Start live captions'}
+                            title="Live captions; completed phrases submit automatically"
+                            isDisabled={disabled || isStreaming || dictationBusy || !!dictation?.recording || realtimeBusy || conversation.active || voiceRuntimeAvailable === false}
+                            onClick={() => void toggleRealtimeDictation()} className="w-8 h-8 rounded-lg">
+                            {realtimeBusy && realtimeMode !== 'conversation' ? <LoaderCircle size={16} className="animate-spin" /> : realtimeMode === 'dictation' ? <Square size={14} fill="currentColor" /> : <AudioLines size={16} />}
+                          </Button>
+                          <Button type="button" variant={conversation.active ? 'danger' : 'secondary'} size="icon"
+                            aria-label={conversation.active ? 'Stop voice conversation' : 'Start voice conversation'}
+                            title="Hands-free voice conversation"
+                            isDisabled={disabled || !!dictation?.recording || dictationBusy || (isStreaming && !conversation.active) || realtimeMode === 'dictation' || voiceRuntimeAvailable === false}
+                            onClick={() => void toggleConversation()} className="w-8 h-8 rounded-lg">
+                            {realtimeBusy && realtimeMode === 'conversation' ? <LoaderCircle size={16} className="animate-spin" /> : conversation.active && conversation.state !== 'speaking' ? <Square size={14} fill="currentColor" /> : <PhoneCall size={16} />}
+                          </Button>
+                        </>
+                      )}
                       <Button
                         type="submit"
                         variant="secondary"
@@ -868,18 +987,7 @@ export function ChatInput({
                   </>
                 ) : (
                   <>
-                    {isStreaming ? (
-                      <Button
-                        type="button"
-                        variant="danger"
-                        size="icon"
-                        aria-label="Stop generating"
-                        onClick={onAbort}
-                        className="ml-auto w-9 h-9 rounded-lg animate-fade-in"
-                      >
-                        <Square size={16} fill="currentColor" />
-                      </Button>
-                    ) : (
+
                       <div className="flex w-full items-center gap-2">
                         <div ref={addMenuRef} className="relative z-[80]">
                           <button
@@ -959,6 +1067,18 @@ export function ChatInput({
                             </Button>
                           </>
                         )}
+                        {isStreaming ? (
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="icon"
+                            aria-label="Stop generating"
+                            onClick={onAbort}
+                            className="w-9 h-9 rounded-lg animate-fade-in"
+                          >
+                            <Square size={16} fill="currentColor" />
+                          </Button>
+                        ) : (
                         <Button
                           type="submit"
                           variant="primary"
@@ -969,9 +1089,9 @@ export function ChatInput({
                         >
                           <Send size={18} strokeWidth={3} className={input.trim() || attachments.length > 0 ? 'translate-x-0.5 -translate-y-0.5' : ''}/>
                         </Button>
+                        )}
                         </div>
                       </div>
-                    )}
                   </>
                 )}
               </div>            </div>

@@ -1,9 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
+import { DEFAULT_KOKORO_SPEAKER_ID, type KokoroSpeakerId } from '../config/kokoroVoices'
 import { listen } from '@tauri-apps/api/event'
-import {
-  DEFAULT_KOKORO_SPEAKER_ID,
-  type KokoroSpeakerId,
-} from '../config/kokoroVoices'
 
 export type VoiceAssetKind = 'streaming-asr' | 'vad' | 'tts'
 

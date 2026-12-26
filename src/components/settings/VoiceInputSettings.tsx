@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle, Download, Mic, Square, Trash2, X } from 'lucide-react'
 import { VoiceRuntimeSettings } from './VoiceRuntimeSettings'
+import { useAppStore } from '../../stores/appStore'
 import {
   cancelDictation,
   cancelDictationModelDownload,
@@ -22,11 +23,11 @@ import {
 const copy = {
   en: {
     title: 'Local voice input',
-    description: 'Speech is recorded and transcribed on this device. Audio is never uploaded or saved.',
+    description: 'Speech is processed on this device. Temporary audio is removed after transcription; audio is never uploaded.',
     browser: 'Voice input is available in the installed desktop app.',
     compatible: 'Compatible',
     unsupported: 'Not compatible',
-    model: 'Multilingual speech model',
+    model: 'Speech recognition engine',
     download: 'Download model',
     downloading: 'Downloading',
     cancel: 'Cancel',
@@ -38,7 +39,7 @@ const copy = {
     stopTest: 'Stop and transcribe',
     testing: 'Transcribing…',
     ready: 'Voice input is ready',
-    notReady: 'Complete the model download and microphone test before using the chat microphone.',
+    notReady: 'Complete the microphone test before using the chat microphone.',
     transcript: 'Test transcript',
     empty: 'No speech was recognized. Try speaking for a little longer.',
   },
@@ -48,6 +49,8 @@ const formatBytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 
 export function VoiceInputSettings() {
   const text = copy.en
+  const handsfreeEnabled = useAppStore((state) => state.handsfreeEnabled)
+  const setHandsfreeEnabled = useAppStore((state) => state.setHandsfreeEnabled)
   const [status, setStatus] = useState<VoiceInputStatus | null>(null)
   const [statusCheckComplete, setStatusCheckComplete] = useState(false)
   const [progress, setProgress] = useState<DictationDownloadProgress | null>(null)
@@ -65,26 +68,24 @@ export function VoiceInputSettings() {
 
   useEffect(() => {
     if (!isTauriRuntime()) return
-    let active = true
+    // Render the settings immediately. The native status command can be slow
+    // on some installed builds, so it must not block the entire page.
+    let disposed = false
     let unlisten: (() => void) | undefined
-
-    // Resolve immediately when the native status command returns; do not add
-    // an artificial wait before showing the voice settings.
-    void refresh()
-      .catch((reason) => {
-        if (active) setError(String(reason))
-      })
-      .finally(() => {
-        if (active) setStatusCheckComplete(true)
-      })
+    setStatusCheckComplete(true)
+    void refresh().catch((reason) => {
+      if (!disposed) setError(String(reason))
+    })
 
     void listenDictationDownloadProgress(setProgress).then((dispose) => {
-      if (active) unlisten = dispose
-      else dispose()
-    }).catch(() => undefined)
-
+      // The async listener registration may finish after this component unmounts.
+      if (disposed) dispose()
+      else unlisten = dispose
+    }).catch((reason) => {
+      if (!disposed) setError(String(reason))
+    })
     return () => {
-      active = false
+      disposed = true
       unlisten?.()
     }
   }, [])
@@ -94,10 +95,26 @@ export function VoiceInputSettings() {
       setLevel(0)
       return
     }
-    const timer = window.setInterval(() => {
-      void getDictationLevel().then(setLevel).catch(() => setLevel(0))
-    }, 100)
-    return () => window.clearInterval(timer)
+
+    let disposed = false
+    let timer: number | undefined
+    // Schedule the next IPC poll only after the current one settles. A fixed
+    // interval can stack native calls when a busy device takes over 100 ms.
+    const poll = async () => {
+      try {
+        const nextLevel = await getDictationLevel()
+        if (!disposed) setLevel(nextLevel)
+      } catch {
+        if (!disposed) setLevel(0)
+      } finally {
+        if (!disposed) timer = window.setTimeout(() => { void poll() }, 100)
+      }
+    }
+    void poll()
+    return () => {
+      disposed = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
   }, [status?.recording])
 
   useEffect(() => {
@@ -173,20 +190,27 @@ export function VoiceInputSettings() {
     return <div role="status" className="m-8 rounded-lg border border-border bg-surface-secondary p-4 text-sm text-text-secondary">Checking voice support…</div>
   }
 
-  if (!status) {
-    return (
-      <div className="m-8 rounded-xl border border-border bg-surface p-5">
-        <h4 className="text-[15px] font-semibold text-text">Voice features are unavailable in this build</h4>
-        <p className="mt-2 text-sm leading-6 text-text-secondary">
-          The optional native speech engine is not enabled. Text chat continues to work normally; voice controls have been disabled to avoid failed commands.
-        </p>
-        {error && <div role="alert" className="mt-3 break-words rounded-lg border border-border bg-surface-secondary p-3 text-xs text-text-tertiary">{error}</div>}
-      </div>
-    )
-  }
-
   return (
     <div className="max-w-3xl mx-auto px-8 py-7 space-y-4">
+      <div className="settings-section flex items-center gap-4">
+        <div className="flex-1">
+          <h4 className="text-[15px] font-semibold text-text">Hands-free mode</h4>
+          <p className="mt-1 text-sm text-text-secondary">Continue voice conversations without repeatedly clicking the microphone.</p>
+        </div>
+        <button type="button" role="switch" aria-checked={handsfreeEnabled} onClick={() => { const enabled = !handsfreeEnabled; setHandsfreeEnabled(enabled); window.dispatchEvent(new CustomEvent('orbito:handsfree-toggle', { detail: { enabled } })) }} className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${handsfreeEnabled ? 'bg-accent' : 'bg-surface-tertiary'}`}>
+          <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${handsfreeEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
+        </button>
+      </div>
+      {!status && (
+        <div className="rounded-xl border border-border bg-surface p-5">
+          <h4 className="text-[15px] font-semibold text-text">Local dictation status unavailable</h4>
+          <p className="mt-2 text-sm leading-6 text-text-secondary">
+            Microphone dictation could not initialize in this build. Text-to-speech and its voice-library controls are shown below if available.
+          </p>
+          {error && <div role="alert" className="mt-3 break-words rounded-lg border border-border bg-surface-secondary p-3 text-xs text-text-tertiary">{error}</div>}
+        </div>
+      )}
+      {status && <>
       <div className="settings-section bg-surface-secondary/55">
         <div className="flex items-start gap-4">
           <div className="p-2.5 rounded-lg bg-accent-subtle text-accent"><Mic size={20} /></div>
@@ -208,7 +232,7 @@ export function VoiceInputSettings() {
           <div>
             <h4 className="font-semibold text-text">{text.model}</h4>
             <p className="mt-1 text-xs text-text-tertiary">
-              {status?.modelName || 'Whisper Base Multilingual'} · {formatBytes(status?.modelBytes || 0)}
+              {status?.modelName || 'Speech recognition engine'}{status?.modelBytes ? ` · ${formatBytes(status.modelBytes)}` : ''}
             </p>
           </div>
           {status?.modelVerified && <CheckCircle size={20} className="text-green-500" />}
@@ -236,12 +260,12 @@ export function VoiceInputSettings() {
               <X size={16} /> {text.cancel}
             </button>
           )}
-          {status?.modelInstalled && (
+          {status?.modelInstalled && !status.modelName.startsWith('Windows SAPI') && (
             <button className="px-3.5 py-2 rounded-lg border border-border bg-surface-secondary text-[13px] font-semibold" disabled={!!busy} onClick={() => void run('verify', verifyDictationModel)}>
               {text.verify}
             </button>
           )}
-          {status?.modelInstalled && (
+          {status?.modelInstalled && !status.modelName.startsWith('Windows SAPI') && (
             <button className="px-3.5 py-2 rounded-lg text-red-500 hover:bg-red-500/10 text-[13px] font-semibold flex items-center gap-2" disabled={!!busy} onClick={() => void run('delete', deleteDictationModel)}>
               <Trash2 size={15} /> {text.remove}
             </button>
@@ -279,6 +303,7 @@ export function VoiceInputSettings() {
       <div className={`rounded-lg border px-4 py-3 text-sm font-semibold ${status?.modelVerified && status?.testPassed ? 'border-green-500/20 bg-green-500/10 text-green-600' : 'border-amber-500/20 bg-amber-500/10 text-amber-600'}`}>
         {status?.modelVerified && status?.testPassed ? text.ready : text.notReady}
       </div>
+      </>}
       <VoiceRuntimeSettings />
     </div>
   )

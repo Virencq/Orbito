@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { LoaderCircle, Square, Volume2 } from 'lucide-react'
 import { useAppStore } from '../../../stores/appStore'
+import { LoaderCircle, Square, Volume2 } from 'lucide-react'
 import { openVoiceInputSettings } from '../../../utils/voiceInput'
 import { toSpeakableText } from '../../../utils/voiceConversation'
 import {
@@ -46,14 +46,37 @@ export function SpeechButton({ text, label }: SpeechButtonProps) {
 
   const toggle = async () => {
     if (!installed) {
-      openVoiceInputSettings()
+      // Use the operating system's installed speech voices through Web Speech API.
+      // This keeps basic Speak usable without downloading a separate speech model.
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        openVoiceInputSettings()
+        return
+      }
+      if (window.speechSynthesis.speaking) {
+        window.speechSynthesis.cancel()
+        setRequestId(null)
+        return
+      }
+      const speakableText = toSpeakableText(text)
+      if (!speakableText) return
+      window.speechSynthesis.cancel()
+      const utterance = new SpeechSynthesisUtterance(speakableText)
+      utterance.rate = 1
+      utterance.onstart = () => setEvent({ requestId: -1, state: 'speaking', progress: 0 })
+      utterance.onend = () => setEvent({ requestId: -1, state: 'idle', progress: 1 })
+      utterance.onerror = (event) => setEvent({ requestId: -1, state: 'error', progress: 0, message: event.error })
+      setRequestId(-1)
+      window.speechSynthesis.speak(utterance)
       return
     }
     if (active) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel()
       await stopSpeaking()
       setRequestId(null)
       return
     }
+    // Ensure the OS/Web Speech fallback cannot overlap local Kokoro playback.
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel()
     const speakableText = toSpeakableText(text)
     if (!speakableText) return
     const nextRequest = await speakText(speakableText, 1, kokoroSpeakerId)

@@ -1,3 +1,6 @@
+mod checkpoint;
+mod operations;
+mod claude_import;
 mod agent_profiles;
 mod commands;
 mod dictation;
@@ -13,13 +16,129 @@ mod voice;
 
 use crate::jcode_acp::JCodeState;
 use crate::mcp_manager::MCPManager;
-use std::sync::{Arc, Mutex};
+use std::{fs, path::PathBuf, sync::{Arc, Mutex}};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
 
 struct AppLifecycleState { exiting: AtomicBool }
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedWindowState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    maximized: bool,
+}
+
+fn window_state_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(dir.join("window-state.json"))
+}
+
+fn save_window_state(window: &tauri::WebviewWindow) {
+    let result = (|| -> Result<(), String> {
+        let app = window.app_handle();
+        let path = window_state_path(&app)?;
+        let position = window.outer_position().map_err(|error| error.to_string())?;
+        let size = window.inner_size().map_err(|error| error.to_string())?;
+        let maximized = window.is_maximized().map_err(|error| error.to_string())?;
+
+        // When maximized, inner_size() reports the maximized dimensions rather
+        // than the user's normal window size. Preserve the last saved normal
+        // bounds so restoring from maximized mode does not turn those bounds
+        // into an oversized window on the next launch.
+        let previous = if maximized {
+            fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<SavedWindowState>(&bytes).ok())
+        } else {
+            None
+        };
+        let (x, y, width, height) = if let Some(previous) = previous {
+            (previous.x, previous.y, previous.width.max(800), previous.height.max(600))
+        } else if maximized {
+            (position.x, position.y, 1280, 800)
+        } else {
+            (position.x, position.y, size.width.max(800), size.height.max(600))
+        };
+        let state = SavedWindowState {
+            x,
+            y,
+            width,
+            height,
+            maximized,
+        };
+        let json = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
+        fs::write(path, json).map_err(|error| error.to_string())
+    })();
+    if let Err(error) = result {
+        eprintln!("[window-state] Could not save window state: {error}");
+    }
+}
+
+fn restore_window_state(app: &tauri::AppHandle) {
+    let result = (|| -> Result<(), String> {
+        let path = window_state_path(app)?;
+        let Ok(bytes) = fs::read(path) else { return Ok(()); };
+        let state: SavedWindowState = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Invalid saved window state: {error}"))?;
+        let Some(window) = app.get_webview_window("main") else { return Ok(()); };
+
+        let width = state.width.clamp(800, 7680);
+        let height = state.height.clamp(600, 4320);
+        let monitors = app.available_monitors().map_err(|error| error.to_string())?;
+
+        // A saved position may belong to a monitor that has since been
+        // disconnected. Restore to a visible monitor instead of leaving the
+        // window off-screen and apparently not launched.
+        let has_visible_area = monitors.iter().any(|monitor| {
+            let position = monitor.position();
+            let size = monitor.size();
+            let left = i64::from(state.x).max(i64::from(position.x));
+            let top = i64::from(state.y).max(i64::from(position.y));
+            let right = (i64::from(state.x) + i64::from(width))
+                .min(i64::from(position.x) + i64::from(size.width));
+            let bottom = (i64::from(state.y) + i64::from(height))
+                .min(i64::from(position.y) + i64::from(size.height));
+            right - left >= 100 && bottom - top >= 80
+        });
+
+        let (x, y) = if has_visible_area {
+            (state.x, state.y)
+        } else if let Some(monitor) = monitors.first() {
+            let position = monitor.position();
+            let size = monitor.size();
+            let x = i64::from(position.x)
+                + ((i64::from(size.width) - i64::from(width)).max(0) / 2);
+            let y = i64::from(position.y)
+                + ((i64::from(size.height) - i64::from(height)).max(0) / 2);
+            (x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+             y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+        } else {
+            (40, 40)
+        };
+
+        window.set_size(tauri::PhysicalSize::new(width, height))
+            .map_err(|error| error.to_string())?;
+        window.set_position(tauri::PhysicalPosition::new(x, y))
+            .map_err(|error| error.to_string())?;
+        if state.maximized {
+            window.maximize().map_err(|error| error.to_string())?;
+        }
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("[window-state] Could not restore window state: {error}");
+    }
+}
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -30,13 +149,22 @@ fn show_main_window(app: &tauri::AppHandle) {
 }
 
 fn hide_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
+    if let Some(window) = app.get_webview_window("main") {
+        save_window_state(&window);
+        let _ = window.hide();
+    }
 }
 
 fn toggle_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        if window.is_visible().unwrap_or(true) { let _ = window.hide(); }
-        else { let _ = window.show(); let _ = window.unminimize(); let _ = window.set_focus(); }
+        if window.is_visible().unwrap_or(true) {
+            save_window_state(&window);
+            let _ = window.hide();
+        } else {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
     }
 }
 
@@ -61,6 +189,9 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             "tray_show" => show_main_window(app),
             "tray_hide" => hide_main_window(app),
             "tray_quit" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    save_window_state(&window);
+                }
                 if let Some(state) = app.try_state::<JCodeState>() {
                     jcode_acp::shutdown_all(&state);
                 }
@@ -88,17 +219,21 @@ pub fn run() {
         .manage(AppLifecycleState { exiting: AtomicBool::new(false) })
         .manage(MCPManager::new())
         .invoke_handler(tauri::generate_handler![
+            operations::project_text, operations::restore_project_text, operations::startup_preference,
             jcode_acp::jcode_start_session,
             jcode_acp::jcode_prompt,
+            jcode_acp::jcode_session_capabilities,
             jcode_acp::jcode_permission_response,
             jcode_acp::jcode_cancel,
             jcode_acp::jcode_close_session,
             jcode_acp::jcode_status,
+            jcode_acp::jcode_version,
             jcode_acp::jcode_runtime_info,
             jcode_acp::jcode_update_runtime_settings,
             jcode_acp::jcode_doctor,
             jcode_acp::jcode_sync_mcp_config,
             jcode_acp::jcode_read_mcp_config,
+            jcode_acp::jcode_set_mcp_disabled,
             jcode_model_settings::jcode_model_catalog,
             jcode_model_settings::jcode_set_active_model,
             jcode_model_settings::jcode_set_model_effort,
@@ -121,6 +256,8 @@ pub fn run() {
             skills_cli::skills_cli_remove,
             skills_cli::delete_skill_files,
             skills_cli::create_skill_file,
+            claude_import::scan_claude_3p,
+            claude_import::copy_claude_skill,
             skill_installer::extract_skill_zip,
             mcp_connect,
             mcp_disconnect,
@@ -148,7 +285,10 @@ pub fn run() {
             voice::cancel_realtime_voice,
         ])
         .setup(|app| {
+            restore_window_state(&app.handle());
             setup_tray(app).map_err(|e| std::io::Error::other(e.to_string()))?;
+            operations::start_clock(app.handle().clone());
+            if std::env::args_os().any(|arg| arg == "--tray") { hide_main_window(app.handle()); }
             dictation::initialize(app).map_err(std::io::Error::other)?;
             voice::initialize(app).map_err(std::io::Error::other)?;
             Ok(())
@@ -158,6 +298,9 @@ pub fn run() {
                 if let Some(state) = window.app_handle().try_state::<AppLifecycleState>() {
                     if !state.exiting.load(Ordering::Relaxed) {
                         api.prevent_close();
+                        if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                            save_window_state(&webview);
+                        }
                         let _ = window.hide();
                     }
                 }

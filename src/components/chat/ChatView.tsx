@@ -1,4 +1,8 @@
+import { readTarget } from '../../utils/toolPath'
+import { projectContext, protect } from "../../utils/projectOperations"
+import { hasActiveNativeWorkers, useNativeRosters, workerPart } from '../../utils/swarmRoster'
 import { useState, useCallback, useRef, useEffect } from 'react'
+import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from 'react-i18next'
 import { useAppStore, useAgentStore, useWebSearchStore, usePetStore } from '../../stores'
@@ -9,7 +13,9 @@ import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { invoke } from '@tauri-apps/api/core'
 import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from '../../utils/performanceDiagnostics'
 import type { ImageAttachment } from './ChatInput'
-import { Paperclip, FolderTree, MessagesSquare, ShieldAlert, Sparkles, ArrowUp, FolderKanban, ChevronDown, Asterisk } from 'lucide-react'
+import { Paperclip, ShieldAlert, Sparkles, ArrowUp, FolderKanban, ChevronDown, Asterisk } from 'lucide-react'
+import { saveEditedTurn } from '../../utils/database'
+import { withRestoredChatHistory } from '../../utils/chatContinuity'
 import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
 import { FilePreviewPanel } from '../preview'
@@ -21,17 +27,22 @@ import {
 } from '../../utils/voiceConversation'
 import type { KiloMessage } from '../../types'
 import { motion, AnimatePresence } from 'framer-motion'
-import { assembleAgentSystemPrompt } from '../../utils/agentPrompt'
+import { assembleAgentSystemPrompt, createAgentProfile } from '../../utils/agentPrompt'
 import { buildWorkspacePromptContext } from '../../utils/workspacePromptContext'
 import { readProjectInstructionFiles } from '../../utils/projectInstructionFiles'
 import {
   assembleAgentRuntimePrompt,
+  buildAgentRuntimeSnapshot,
   formatAgentSkillsBlock,
   resolveAgentSkillNames,
 } from '../../utils/agentRuntime'
 
+type Approval = { requestId: string; toolName: string; args: unknown; reason?: string; piSessionId: string }
+const useApprovals = create<Record<string, Approval | null>>(() => ({}))
+
 const EMPTY_MESSAGES: never[] = []
-const EMPTY_STREAMING = null
+// A turn outlives ChatView when switching between Code and Cowork.
+const turns = new Map<string, { controller: AbortController; cancelled: boolean; editing: boolean; saving: boolean }>()
 
 export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPrompt, onInitialPromptHandled, onOpenProjects }: { embedded?: boolean; workspaceMode?: 'cowork' | 'code'; initialPrompt?: { id: string; text: string } | null; onInitialPromptHandled?: (id: string) => void; onOpenProjects?: () => void }) {
   const { t } = useTranslation()
@@ -41,12 +52,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     setCodeActiveSessionId,
     markCodeSession,
     sessions,
-    workspaceDir: coworkWorkspaceDir,
     codeWorkspaceDir,
-    leftPanelMode,
-    setLeftPanelMode,
-    sidebarCollapsed,
-    toggleSidebar,
     startStreaming,
     appendStreamingDelta,
     finishStreaming,
@@ -61,12 +67,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     setCodeActiveSessionId: s.setCodeActiveSessionId,
     markCodeSession: s.markCodeSession,
     sessions: s.sessions,
-    workspaceDir: s.workspaceDir,
     codeWorkspaceDir: s.codeWorkspaceDir,
-    leftPanelMode: s.leftPanelMode,
-    setLeftPanelMode: s.setLeftPanelMode,
-    sidebarCollapsed: s.sidebarCollapsed,
-    toggleSidebar: s.toggleSidebar,
     startStreaming: s.startStreaming,
     appendStreamingDelta: s.appendStreamingDelta,
     finishStreaming: s.finishStreaming,
@@ -77,7 +78,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     updateSessionTitle: s.updateSessionTitle,
   })))
   const activeSessionId = workspaceMode === 'code' ? codeActiveSessionId : coworkActiveSessionId
-  const workspaceDir = workspaceMode === 'code' ? codeWorkspaceDir : coworkWorkspaceDir
   const activeProject = useWorkspaceStore((state) => workspaceMode === 'code'
     ? state.codeProjects.find((project) => project.id === state.activeCodeProjectId)
     // In Cowork, a folder is shown as the chat's project only when the chat is
@@ -86,6 +86,11 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     : activeSessionId
       ? state.projects.find((project) => project.sessionId === activeSessionId || project.sessionIds?.includes(activeSessionId))
       : undefined)
+  // The directory is scoped to the chat's explicit project association.
+  // A global New chat must never inherit the last selected project folder.
+  const workspaceDir = workspaceMode === 'code'
+    ? (activeProject?.path ?? codeWorkspaceDir)
+    : (activeProject?.path ?? null)
   const setModeActiveSession = useCallback((id: string | null) => {
     if (workspaceMode === 'code') { setCodeActiveSessionId(id); if (id) markCodeSession(id) }
     else useAppStore.getState().setActiveSession(id)
@@ -94,34 +99,103 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     if (workspaceMode === 'code') return useAppStore.getState().createCodeSession()
     return useAppStore.getState().createSession()
   }, [workspaceMode])
-  const [error, setError] = useState<string | null>(null)
-  const [draftValue, setDraftValue] = useState<string | null>(null)
-  const [pendingEditMessage, setPendingEditMessage] = useState<{ sessionId: string; messageId: string } | null>(null)
+  const composerKey = workspaceMode + '/' + (activeSessionId ?? 'new')
+  const error = useAppStore((s) => s.chatErrors[activeSessionId ?? composerKey])
+  const setError = (value: string | null) => useAppStore.getState().setChatError(activeSessionId ?? composerKey, value)
+  useEffect(() => {
+    setContextStatus(null)
+  }, [activeSessionId])
   const [contextStatus, setContextStatus] = useState<JCode.ContextStatus | null>(null)
+  useEffect(() => {
+    if (!activeSessionId || !activeProject?.path || isReadOnly(activeSessionId)) return
+    const sid = activeSessionId
+    const path = activeProject.path
+    const timer = window.setTimeout(() => {
+      if (!turns.has(sid)) JCode.prepareProjectSession(sid, path)
+    }, 450)
+    return () => {
+      window.clearTimeout(timer)
+      JCode.releasePreparedSession(sid)
+    }
+
+    function isReadOnly(id: string) {
+      const session = useAppStore.getState().sessions.find((item) => item.id === id)
+      return !session || session.readOnly || !!session.piId
+    }
+  }, [activeSessionId, activeProject?.path])
   const handledInitialPromptRef = useRef<string | null>(null)
   const [isDragOver, setIsDragOver] = useState(false)
   const [dragTargetZone, setDragTargetZone] = useState<'message' | 'input'>('message')
   const [showPermissionPopup, setShowPermissionPopup] = useState(false)
-  const [pendingApproval, setPendingApproval] = useState<{ requestId: string; toolName: string; args: any; reason?: string; piSessionId: string } | null>(null)
+  const pendingApproval = useApprovals((state) => activeSessionId ? state[activeSessionId] : undefined)
+  const setPendingApproval = (approval: Approval | null) => {
+    if (activeSessionId) useApprovals.setState({ [activeSessionId]: approval })
+  }
   const containerRef = useRef<HTMLDivElement>(null)
   const streamUnsubsRef = useRef(new Map<string, () => void>())
-  const promptStartedAtRef = useRef<number | null>(null)
-  const firstOutputLoggedRef = useRef(false)
+  // Coalesce high-frequency ACP text deltas into short UI batches. Tool and
+  // reasoning events flush first so visible event order remains deterministic.
+  const pendingTextDeltasRef = useRef(new Map<string, Map<string, string>>())
+  const streamFlushTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  // Timing belongs to the accepted turn, not the currently visible chat.
+  const promptTimingsRef = useRef(new Map<string, { startedAt: number; mode: string; firstOutput: boolean; firstVisible: boolean }>())
+  const flushPendingText = useCallback((sid: string) => {
+    const timer = streamFlushTimersRef.current.get(sid)
+    if (timer !== undefined) clearTimeout(timer)
+    streamFlushTimersRef.current.delete(sid)
+
+    const pending = pendingTextDeltasRef.current.get(sid)
+    if (!pending) return
+    pendingTextDeltasRef.current.delete(sid)
+
+    const store = useAppStore.getState()
+    if (!store.streamingMessage[sid]) return
+    const timing = promptTimingsRef.current.get(sid)
+    if (timing && !timing.firstVisible) {
+      timing.firstVisible = true
+      recordPerformance('prompt.first-visible-text-commit', {
+        timeToFirstVisibleTextMs: elapsedPerformanceMs(timing.startedAt), mode: timing.mode,
+      })
+    }
+    for (const [partId, delta] of pending) {
+      store.appendStreamingDelta(sid, partId, delta)
+    }
+  }, [])
+  const queueTextDelta = useCallback((sid: string, partId: string, delta: string, immediate = false) => {
+    let pending = pendingTextDeltasRef.current.get(sid)
+    if (!pending) {
+      pending = new Map<string, string>()
+      pendingTextDeltasRef.current.set(sid, pending)
+    }
+    pending.set(partId, (pending.get(partId) || '') + delta)
+
+    if (immediate) {
+      flushPendingText(sid)
+      return
+    }
+    if (!streamFlushTimersRef.current.has(sid)) {
+      streamFlushTimersRef.current.set(sid, setTimeout(() => flushPendingText(sid), 16))
+    }
+  }, [flushPendingText])
 
   const subscribeStream = useCallback(async (jcodeSessionId: string, sid: string) => {
     streamUnsubsRef.current.get(jcodeSessionId)?.()
-    let unsubscribe = () => {}
-    unsubscribe = await JCode.subscribeStream(jcodeSessionId, {
+    const unsubscribe = await JCode.subscribeStream(jcodeSessionId, {
       onText: (partPid, delta) => {
-        if (!firstOutputLoggedRef.current && promptStartedAtRef.current !== null) {
-          firstOutputLoggedRef.current = true
-          recordPerformance('prompt.first-text-chunk', { timeToFirstOutputMs: elapsedPerformanceMs(promptStartedAtRef.current), mode: workspaceMode })
+        if (!delta || !useAppStore.getState().streamingMessage[sid]) return
+        const timing = promptTimingsRef.current.get(sid)
+        if (timing && !timing.firstOutput) {
+          timing.firstOutput = true
+          recordPerformance('prompt.first-text-chunk', { timeToFirstOutputMs: elapsedPerformanceMs(timing.startedAt), mode: timing.mode })
         }
-        if (useAppStore.getState().streamingMessage[sid]) {
-          useAppStore.getState().appendStreamingDelta(sid, partPid, delta)
+        {
+          const isFirstChunk = !timing?.firstVisible
+          // First output bypasses timer allocation; subsequent chunks are batched.
+          queueTextDelta(sid, partPid, delta, isFirstChunk)
         }
       },
       onThinking: (delta) => {
+        flushPendingText(sid)
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
         // Keep one reasoning part for the whole assistant turn. Creating a new
@@ -137,41 +211,89 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           } as any)
         }
       },
-      onToolCall: (id, name, args) => {
-        console.log('[Orbito] Tool call:', name, id)
+      onToolCall: (id, name, args, status, targetPath) => {
+        flushPendingText(sid)
+        if (import.meta.env.DEV) console.log('[Orbito] Tool call:', name, id)
         usePetStore.getState().onWorking()
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
         useAppStore.getState().updateStreamingPart(sid, id, {
-          id, type: 'tool', name, args, callID: id,
-          tool: name, state: { status: 'running' as const },
+          id, type: 'tool', name, args, targetPath, callID: id,
+          tool: name, state: { status: status === 'pending' ? 'pending' : 'running' },
           sessionID: sid, messageID: sm.messageID,
         } as any)
       },
       onToolResult: (id, name, result) => {
+        flushPendingText(sid)
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
+        const previous = sm.parts.find((part) => part.type === 'tool' && part.id === id)
+        const update = result as { locations?: unknown; status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: { output?: string; error?: unknown } | unknown; rawInput?: unknown; title?: string }
+        const progress = Array.isArray(update?.content)
+          ? update.content.map((item) => item?.content?.text || item?.text || '').filter(Boolean).join('\n')
+          : undefined
+        const rawOutput = update.rawOutput as { output?: unknown; error?: unknown } | undefined
+        const rawError = typeof rawOutput?.error === 'string' ? rawOutput.error : rawOutput?.error ? JSON.stringify(rawOutput.error) : undefined
+        const state = update?.status === 'failed' || update?.status === 'cancelled' || rawError
+          ? { status: 'error', error: rawError || progress || update.status || 'Tool failed' }
+          : update?.status === 'completed'
+            ? { status: 'completed', output: progress || JSON.stringify(update.rawOutput ?? '') }
+            : update?.status === 'pending'
+              ? { status: 'pending' }
+              : update?.status === 'in_progress'
+                ? { status: 'running' }
+                : previous?.type === 'tool' ? previous.state : { status: 'running' }
         useAppStore.getState().updateStreamingPart(sid, id, {
-          id, type: 'tool', name, tool: name, callID: id,
-          state: { status: 'completed' as const, output: JSON.stringify((result as any)?.content?.[0]?.text || result) },
+          ...(previous?.type === 'tool' ? previous : {}),
+          id, type: 'tool', name: update.title || (previous?.type === 'tool' ? previous.name : name),
+          tool: previous?.type === 'tool' && previous.tool !== 'tool' ? previous.tool : update.title || name, callID: id,
+          targetPath: readTarget(update.rawInput, update.locations) ??
+            (previous?.type === 'tool' ? previous.targetPath ?? readTarget(previous.args) : undefined),
+          args: update.rawInput ?? (previous?.type === 'tool' ? previous.args : undefined),
+          state, result: progress || (previous?.type === 'tool' ? previous.result : undefined),
           sessionID: sid, messageID: sm.messageID,
         } as any)
       },
+      onSubagent: (update) => {
+        const sm = useAppStore.getState().streamingMessage[sid]
+        if (!sm) return
+        const part = workerPart(jcodeSessionId, sid, sm.messageID, update)
+        useAppStore.getState().updateStreamingPart(sid, part.id, part)
+      },
+      onNotice: (notice) => {
+        flushPendingText(sid)
+        const sm = useAppStore.getState().streamingMessage[sid]
+        if (!sm) return
+        // ACP notices are runtime activity, not assistant answer text.
+        const title = notice.title
+        const description = notice.description || ''
+        const lastNotice = sm.parts.filter((part) => part.type === 'tool' && part.tool === 'jcode_notice').slice(-1)[0]
+        if (lastNotice?.type === 'tool' && lastNotice.name === title && lastNotice.result === description) return
+        const id = 'jcode-notice-' + Math.random().toString(36).slice(2)
+        useAppStore.getState().updateStreamingPart(sid, id, {
+          id, type: 'tool', name: title, tool: 'jcode_notice', callID: id,
+          args: { severity: notice.severity }, result: description,
+          state: { status: 'completed', output: description },
+          sessionID: sid, messageID: sm.messageID,
+        })
+      },
       onToolApproval: (request) => {
-        setPendingApproval({ ...request, piSessionId: jcodeSessionId })
+        flushPendingText(sid)
+        useApprovals.setState({ [sid]: { ...request, piSessionId: jcodeSessionId } })
       },
       onStatus: (status) => {
         if (status.type === 'compacting' || status.type === 'compacted') {
           setContextStatus(status)
         }
       },
-      onDone: () => {
-        unsubscribe()
-        streamUnsubsRef.current.delete(jcodeSessionId)
-      },
     })
     streamUnsubsRef.current.set(jcodeSessionId, unsubscribe)
-  }, [])
+  }, [flushPendingText, queueTextDelta])
+
+  // Do not leave delayed stream updates behind when this chat view unmounts.
+  useEffect(() => () => {
+    for (const sid of pendingTextDeltasRef.current.keys()) flushPendingText(sid)
+  }, [flushPendingText])
 
   const session = sessions.find((s) => s.id === activeSessionId)
   // Subscribe only to the visible conversation. Subscribing to the entire map made
@@ -180,224 +302,461 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     activeSessionId ? state.sessionMessages[activeSessionId] || EMPTY_MESSAGES : EMPTY_MESSAGES,
   )
   const isEmpty = messages.length === 0
+  const loadingHistory = useAppStore((s) => !!activeSessionId && !s.sessionMessages[activeSessionId])
   const isReadOnlySession = !!session?.readOnly
 
-  const handleToggleLeftPanel = useCallback(() => {
-    const nextMode = leftPanelMode === 'sessions' ? 'files' : 'sessions'
-    setLeftPanelMode(nextMode)
-    if (sidebarCollapsed) {
-      toggleSidebar()
-    }
-  }, [leftPanelMode, setLeftPanelMode, sidebarCollapsed, toggleSidebar])
+  const canSubmit = useCallback(() => {
+    const store = useAppStore.getState()
+    const id = workspaceMode === 'code' ? store.codeActiveSessionId : store.activeSessionId
+    const root = store.sessions.find(item => item.id === id)?.piId
+    return id === activeSessionId && (!id || (!turns.has(id) && !store.streamingMessage[id] &&
+      !hasActiveNativeWorkers(root ? useNativeRosters.getState()[root] : undefined)))
+  }, [workspaceMode, activeSessionId])
 
   const handleSubmit = useCallback(
-    async (content: string, images?: ImageAttachment[]) => {
+    async (content: string, images?: ImageAttachment[], editId?: string) => {
       const submitStartedAt = startPerformanceTimer()
       let sid = workspaceMode === 'code' ? useAppStore.getState().codeActiveSessionId : useAppStore.getState().activeSessionId
+      // Ignore late callbacks from an exiting project or asynchronous file picker.
+      if (sid !== activeSessionId) return
       if ((!content || !content.trim()) && (!images || images.length === 0)) return
-      promptStartedAtRef.current = null
-      firstOutputLoggedRef.current = false
-      recordPerformance('prompt.submit.begin', { mode: workspaceMode, hasImages: Boolean(images?.length), textLength: content.length })
       if (!sid) {
         sid = createModeSession()
       }
+      const sessionId = sid
+      const store = useAppStore.getState()
+      if (turns.has(sid) || store.streamingMessage[sid]) return
+      const setError = (value: string | null) => store.setChatError(sessionId, value)
+      const root = store.sessions.find(item => item.id === sid)?.piId
+      if (hasActiveNativeWorkers(root ? useNativeRosters.getState()[root] : undefined)) {
+        setError('Native workers are still active. Wait for their reports or press Stop.')
+        return
+      }
       setError(null)
       setContextStatus(null)
-      setDraftValue(null)
 
       if (isReadOnlySession) {
         setError(t('chat.session.readOnlyHint'))
         return
       }
 
-      // JCode is the runtime and owns provider/model selection. Cowork never supplies
-      // provider credentials, provider IDs, or model IDs to ACP.
-
-      // Editing is non-destructive until the user submits the revised prompt.
-      // Only then remove that prompt and its later turns, preserving history if
-      // the user decides not to send the edit.
-      if (pendingEditMessage) {
-        if (pendingEditMessage.sessionId === sid) {
-          deleteMessagesFrom(sid, pendingEditMessage.messageId)
-        }
-        setPendingEditMessage(null)
-      }
-
-      // Add user message
-      const uid = Math.random().toString(36).substring(2, 15)
-      addMessage(sid, {
-        info: { id: uid, sessionID: sid, role: 'user', time: { created: Date.now() } },
-        parts: [{ id: `${uid}-0`, type: 'text', text: content, sessionID: sid, messageID: uid }],
-      })
-
-      const currentSession = useAppStore.getState().sessions.find((item) => item.id === sid)
-      if (currentSession?.title === 'New Chat') {
-        updateSessionTitle(sid, content.slice(0, 40) + (content.length > 40 ? '...' : ''))
-      }
-
-      // JCode owns MCP configuration and tool execution. Do not synchronize
-      // Orbito's MCP store on every prompt; that adds startup latency and creates
-      // a second source of truth.
-
-      // Create or reuse JCode session
-      let pid = (useAppStore.getState().sessions.find(s => s.id === sid) as any)?.piId ?? null
-      if (!pid) {
-        const createSessionStartedAt = startPerformanceTimer()
-        recordPerformance('prompt.jcode-session-create.begin', { mode: workspaceMode })
-        try {
-          const ks = await JCode.createSession(workspaceDir ?? undefined)
-          recordPerformance('prompt.jcode-session-create.complete', { durationMs: elapsedPerformanceMs(createSessionStartedAt) })
-          pid = ks.id
-          useAppStore.getState().setSessionPiId(sid, pid)
-        } catch (error) {
-          recordPerformance('prompt.jcode-session-create.failed', { durationMs: elapsedPerformanceMs(createSessionStartedAt), failed: true })
-          setError(t('chat.errors.sessionFailed'))
-          usePetStore.getState().onError()
-          return
-        }
-      }
-
-      // Subscribe for streaming visual feedback
-      const subscribeStartedAt = startPerformanceTimer()
-      await subscribeStream(pid, sid)
-      recordPerformance('prompt.stream-subscription.ready', { durationMs: elapsedPerformanceMs(subscribeStartedAt) })
-
-      // Build context
-      const agentStore = useAgentStore.getState()
-      const activeAgent = agentStore.activeAgentId
-        ? agentStore.agents.find((a) => a.id === agentStore.activeAgentId) : null
-
-      const skillStore = useSkillStore.getState()
-      const enabledSkills = resolveAgentSkillNames(activeAgent ?? null, skillStore.skills)
-        .map(n => skillStore.skills.find(s => s.name === n))
-        .filter((s): s is NonNullable<typeof s> => s !== undefined && s.enabled)
-      const agentSkillsBlock = formatAgentSkillsBlock(enabledSkills)
-
-      const { blocks, mcpToolDefs, allowedSseMcpToolNames } = buildWorkspacePromptContext(
-        workspaceMode,
-        workspaceDir,
-        activeAgent ?? null,
-      )
-      // Read all supported project instruction files on every turn. Keep legacy
-      // Claude instructions and shared AGENTS instructions active alongside JCode-specific
-      // instructions; exact duplicate contents are de-duplicated by the shared loader.
-      const projectFileInstructionBlocks: string[] = []
-      const projectInstructionDirectory = activeProject?.path || workspaceDir
-      if (projectInstructionDirectory) {
-        const seenInstructionContents = new Set<string>()
-        for (const file of await readProjectInstructionFiles(projectInstructionDirectory)) {
-          if (seenInstructionContents.has(file.content)) continue
-          seenInstructionContents.add(file.content)
-          projectFileInstructionBlocks.push(`### ${file.name}\n${file.content}`)
-        }
-      }
-
-      let enrichedContent = content
-      const allContextBlocks = [...blocks, ...projectFileInstructionBlocks.map((block) => `## Project Instruction File\n${block}`)]
-      if (allContextBlocks.length > 0) {
-        const header = activeAgent ? `[Agent: ${activeAgent.name}]` : '[Global Context]'
-        enrichedContent = `${header}\n---\n${allContextBlocks.join('\n\n')}\n---\n\n${content}`
-      }
-
-      // Optional UI hints are forwarded to the JCode adapter when present.
-      // An empty model is valid: JCode will use its configured default model.
-      const pendingMessageId = 'pending-' + Date.now()
-      startStreaming(sid, pendingMessageId)
-
-      usePetStore.getState().onThinking()
-
-      const agentSystemPrompt = assembleAgentRuntimePrompt(
-        activeAgent
-          ? assembleAgentSystemPrompt(activeAgent, {
-            userProfile: agentStore.userProfile,
-            voice: getVoiceConversation().active,
-            workspaceDir: workspaceDir ?? undefined,
-          })
-          : undefined,
-        agentSkillsBlock,
-      )
-
-      const promptOptions = {
-        systemPrompt: agentSystemPrompt,
-        workspaceDir: workspaceDir ?? undefined,
-        workspaceRoots: activeAgent?.workspaceRoots || [],
-        webSearchConfig: useWebSearchStore.getState().getActiveConfig(),
-        tools: mcpToolDefs,
-        allowedSseMcpToolNames: activeAgent ? allowedSseMcpToolNames : undefined,
-        permissionMode: activeAgent?.permissionMode,
-        permissionRules: activeAgent?.permissionRules,
-        executionMode: activeProject?.swarmMode ?? 'automatic',
-        images,
-      }
-
-      promptStartedAtRef.current = startPerformanceTimer()
-      recordPerformance('prompt.acp-request.begin', { mode: workspaceMode, setupDurationMs: elapsedPerformanceMs(submitStartedAt) })
-      let result = await JCode.prompt(pid!, enrichedContent, promptOptions)
-      recordPerformance('prompt.acp-request.completed', { durationMs: elapsedPerformanceMs(promptStartedAtRef.current), hadError: Boolean(result.error) })
-
-      // ACP session IDs are process-local. Recover automatically if an old
-      // Cowork session contains an ID from a JCode process that has exited.
-      if (result.error && /session not found/i.test(result.error)) {
-        try {
-          const fresh = await JCode.createSession(workspaceDir ?? undefined)
-          pid = fresh.id
-          useAppStore.getState().setSessionPiId(sid, pid)
-          await subscribeStream(pid, sid)
-          result = await JCode.prompt(pid, enrichedContent, promptOptions)
-        } catch (retryError) {
-          result = {
-            text: '',
-            error: retryError instanceof Error ? retryError.message : String(retryError),
-          }
-        }
-      }
-
-      if (result.error) {
-        setError(result.error)
-        finishStreaming(sid)
-        usePetStore.getState().onError()
-        if (getVoiceConversation().active) {
-          setVoiceConversation(false, 'error', result.error)
-        }
+      if (editId && !store.sessionMessages[sid]?.some((message) => message.info.id === editId)) {
+        setError('The original prompt is no longer available. Reopen the conversation before retrying.')
         return
       }
+      const turn = { controller: new AbortController(), cancelled: false, editing: !!editId, saving: false }
+      turns.set(sid, turn)
+      promptTimingsRef.current.set(sid, { startedAt: submitStartedAt, mode: workspaceMode, firstOutput: false, firstVisible: false })
+      recordPerformance('prompt.submit.begin', { mode: workspaceMode, hasImages: Boolean(images?.length), textLength: content.length })
+      const pendingMessageId = 'pending-' + crypto.randomUUID()
+      const current = () => !turn.cancelled && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId
+      let subscribed: string | undefined
+      try {
+        const uid = crypto.randomUUID()
+        const userMessage: KiloMessage = {
+          info: { id: uid, sessionID: sid, role: 'user', time: { created: Date.now() } },
+          parts: [{ id: uid + '-0', type: 'text', text: content, sessionID: sid, messageID: uid }],
+        }
+        startStreaming(sid, pendingMessageId, editId ? { originalId: editId, replacement: userMessage } : undefined)
+        if (!editId) {
+          const saveStartedAt = startPerformanceTimer()
+          const saved = await addMessage(sid, userMessage)
+          recordPerformance('prompt.user-message-save.complete', { durationMs: elapsedPerformanceMs(saveStartedAt), saved, mode: workspaceMode })
+          if (!saved) {
+            setError('Your prompt could not be saved. It has been kept on screen; retry after checking local storage.')
+            return
+          }
+        }
+        if (!current()) return
 
-      const sm = useAppStore.getState().streamingMessage[sid]
-      const msgID = sm?.messageID || pendingMessageId
-      const accumulatedParts = sm?.parts || []
-      const textPart = accumulatedParts.find(p => p.type === 'text')
-      if (textPart && 'text' in textPart && result.text) {
-        (textPart as any).text = result.text
-      }
-      // If no text part was created during streaming, ensure one exists
-      // (happens when model only emits thinking_delta but no text_delta)
-      if (!accumulatedParts.find(p => p.type === 'text')) {
-        // Use result text first, then fallback to last reasoning text
-        const fallbackText = result.text
-          || accumulatedParts.filter(p => p.type === 'reasoning').pop()?.text
-          || ''
-        accumulatedParts.push({
-          id: `pi-text-${Date.now()}`,
-          type: 'text', text: fallbackText,
-          sessionID: sid, messageID: msgID,
-        } as any)
-      }
+        // Ensure a restored session uses the complete local transcript, not a
+        // stale or partially loaded sidebar snapshot.
+        const historyStartedAt = startPerformanceTimer()
+        await useAppStore.getState().loadMessages(sid)
+        recordPerformance('prompt.history-ready', { durationMs: elapsedPerformanceMs(historyStartedAt), mode: workspaceMode })
+        if (!current()) return
+        if (useAppStore.getState().chatErrors[sid]?.startsWith('Could not load chat history')) return
+        const savedHistory = useAppStore.getState().sessionMessages[sid] ?? []
+        const priorHistory = editId
+          ? savedHistory.slice(0, savedHistory.findIndex((message) => message.info.id === editId))
+          : savedHistory.filter((message) => message.info.id !== uid)
 
-      const completedMessage: KiloMessage = {
-        info: { id: msgID, sessionID: sid, role: 'assistant', time: { created: Date.now() } },
-        parts: accumulatedParts,
-      }
+        const complete = async (answer: KiloMessage) => {
+          if (!current()) return
+          if (!editId) {
+            const saveStartedAt = startPerformanceTimer()
+            const saved = await commitStreamingMessage(sessionId, answer)
+            recordPerformance('prompt.assistant-message-save.complete', { durationMs: elapsedPerformanceMs(saveStartedAt), saved, mode: workspaceMode })
+            if (!saved) throw new Error('The answer is on screen but could not be saved to chat history. Copy it before closing this chat.')
+            return
+          }
+          const before = useAppStore.getState().sessionMessages[sessionId] ?? []
+          const index = before.findIndex((message) => message.info.id === editId)
+          if (index < 0) throw new Error('Original prompt no longer available.')
+          turn.saving = true
+          await saveEditedTurn(sessionId, before.slice(index), userMessage, answer)
+          useAppStore.setState((state) => {
+            if (!state.sessionMessages[sessionId]) return state
+            const streamingMessage = { ...state.streamingMessage }
+            delete streamingMessage[sessionId]
+            return { streamingMessage, sessionMessages: { ...state.sessionMessages, [sessionId]: [...before.slice(0, index), userMessage, answer] } }
+          })
+        }
 
-      commitStreamingMessage(sid, completedMessage)
-      const responseText = accumulatedParts
-        .filter((part) => part.type === 'text' && 'text' in part)
-        .map((part) => ('text' in part ? part.text : ''))
-        .join('\n')
-      void speakVoiceConversationResponse(responseText)
-      useAppStore.getState().incrementFileTreeVersion()
-      usePetStore.getState().onResponded()
+        const currentSession = useAppStore.getState().sessions.find((item) => item.id === sid)
+        if (currentSession?.title === 'New Chat') {
+          updateSessionTitle(sid, content.slice(0, 40) + (content.length > 40 ? '...' : ''))
+        }
+
+        // Explicit project-chat execution uses the existing persistent runner, not a
+        // second swarm engine. Never silently convert ordinary questions or edits
+        // of old messages into jobs with new side effects.
+        const runGoal = /^\/run\s+([\s\S]+)$/i.exec(content.trim())?.[1]?.trim()
+        if (runGoal && !images?.length && !editId) {
+          if (!activeProject?.id || !workspaceDir) {
+            setError('Open a project with a workspace folder before using /run.')
+            return
+          }
+          const { useTaskStore } = await import('../../stores/taskStore')
+          if (!current()) return
+          const agentStore = useAgentStore.getState()
+          const agent = agentStore.agents.find((item) => item.id === agentStore.activeAgentId) ?? null
+          const skills = useSkillStore.getState().skills
+          const agentRuntime = buildAgentRuntimeSnapshot(agent, skills, agentStore.userProfile,
+            resolveAgentSkillNames(agent, skills, runGoal), workspaceDir)
+          const task = await useTaskStore.getState().startProjectRun({
+            projectId: activeProject.id,
+            name: runGoal.slice(0, 80),
+            goal: runGoal,
+            workspaceDir,
+            swarmMode: activeProject.swarmMode ?? 'automatic',
+            agentRuntime,
+          })
+          const messageId = 'run-' + crypto.randomUUID()
+          await complete({ info: { id: messageId, sessionID: sid, role: 'assistant', time: { created: Date.now() } },
+            parts: [{ id: messageId + '-text', type: 'text', sessionID: sid, messageID: messageId,
+              text: 'Persistent project run registered: ' + task.name + '. Track progress, verification and approvals in Operations. Results will appear in a project report conversation. Avoid overlapping edits while the run is active.' }] })
+          return
+        }
+
+        // Local drafts always require review before a schedule becomes active.
+        const workflow=/^\/workflow\s+(.+?)\s*\|\s*([\s\S]+)$/i.exec(content.trim())
+        if(workflow&&!images?.length){
+          const messageId='draft-'+crypto.randomUUID()
+          window.dispatchEvent(new CustomEvent('orbito:workflow',{detail:{projectId:activeProject?.id,when:workflow[1],text:workflow[2]}}))
+          await complete({info:{id:messageId,sessionID:sid,role:'assistant',time:{created:Date.now()}},
+            parts:[{id:messageId+'-text',type:'text',sessionID:sid,messageID:messageId,text:'Workflow drafted. Review the project and schedule in Operations before enabling it.'}]})
+          return
+        }
+
+        // Version diagnostics are local CLI commands, not model prompts. Keep them
+        // independent of project context, ACP initialization and swarm orchestration.
+        if (!images?.length && /^(?:jcode\s+(?:version|--version|-v)|\/jcode\s+version)$/i.test(content.trim())) {
+          const messageId = 'jcode-version-' + crypto.randomUUID()
+          try {
+            const version = await JCode.version()
+            await complete({
+              info: { id: messageId, sessionID: sid, role: 'assistant', time: { created: Date.now() } },
+              parts: [{ id: messageId + '-text', type: 'text', text: version, sessionID: sid, messageID: messageId }],
+            })
+          } catch (error) {
+            setError(error instanceof Error ? error.message : String(error))
+          }
+          return
+        }
+
+        // JCode owns MCP configuration and tool execution. Do not synchronize
+        // Orbito's MCP store on every prompt; that adds startup latency and creates
+        // a second source of truth.
+
+        // Warm the shared cached instruction read while ACP starts; prompt() still
+        // enforces successful loading before dispatch. This is not a second disk read.
+        void JCode.readGlobalInstructions().catch(() => {})
+        // Start ACP process/session initialization immediately, then overlap it
+        // with local prompt-context assembly below. The CLI process startup and
+        // instruction/skill reads are independent, so awaiting them sequentially
+        // unnecessarily adds both durations to the first-response path.
+        let pid = useAppStore.getState().sessions.find(s => s.id === sid)?.piId ?? null
+        // An edited turn is a new branch; never leave superseded turns in the
+        // model's live runtime context. The saved branch remains until commit.
+        if (editId && pid) {
+          const previous = pid
+          pid = null
+          useAppStore.getState().setSessionPiId(sid, undefined)
+          void JCode.deleteSession(previous).catch(() => {})
+        }
+        const freshRuntime = !pid
+        let jcodeSessionPromise: Promise<Awaited<ReturnType<typeof JCode.createSession>> | null> | null = null
+        if (!pid) {
+          const createSessionStartedAt = startPerformanceTimer()
+          recordPerformance('prompt.jcode-session-create.begin', { mode: workspaceMode })
+          jcodeSessionPromise = JCode.takeProjectSession(sid, workspaceDir ?? undefined)
+            .then((ks) => {
+              recordPerformance('prompt.jcode-session-create.complete', {
+                durationMs: elapsedPerformanceMs(createSessionStartedAt),
+                submitToSessionReadyMs: elapsedPerformanceMs(submitStartedAt),
+              })
+              return ks
+            })
+            .catch((error) => {
+              recordPerformance('prompt.jcode-session-create.failed', { durationMs: elapsedPerformanceMs(createSessionStartedAt), failed: true })
+              return null
+            })
+        }
+
+        // Build context. Keep stage timings separate so local diagnostics can
+        // distinguish prompt assembly overhead from ACP/model latency.
+        const contextBuildStartedAt = startPerformanceTimer()
+        const agentStore = useAgentStore.getState()
+        const activeAgent = agentStore.activeAgentId
+          ? agentStore.agents.find((a) => a.id === agentStore.activeAgentId) : null
+
+        const skillStore = useSkillStore.getState()
+        const skillsByName = new Map(skillStore.skills.map((skill) => [skill.name, skill]))
+        const enabledSkills = resolveAgentSkillNames(activeAgent ?? null, skillStore.skills, content)
+          .map((name) => skillsByName.get(name))
+          .filter((s): s is NonNullable<typeof s> => s !== undefined && s.enabled)
+        const agentSkillsBlock = formatAgentSkillsBlock(enabledSkills)
+        const skillsPromptChars = agentSkillsBlock?.length ?? 0
+
+        const { blocks, mcpToolDefs, allowedSseMcpToolNames } = buildWorkspacePromptContext(
+          workspaceMode,
+          workspaceDir,
+          activeAgent ?? null,
+        )
+        // Read all supported project instruction files on every turn. Keep legacy
+        // Claude instructions and shared AGENTS instructions active alongside JCode-specific
+        // instructions; exact duplicate contents are de-duplicated by the shared loader.
+        const projectFileInstructionBlocks: string[] = []
+        const projectInstructionDirectory = activeProject?.path || workspaceDir
+        const instructionReadStartedAt = startPerformanceTimer()
+        let instructionFileCount = 0
+        if (projectInstructionDirectory) {
+          const seenInstructionContents = new Set<string>()
+          const instructionFiles = await readProjectInstructionFiles(projectInstructionDirectory)
+          instructionFileCount = instructionFiles.length
+          for (const file of instructionFiles) {
+            if (seenInstructionContents.has(file.content)) continue
+            seenInstructionContents.add(file.content)
+            projectFileInstructionBlocks.push(`### ${file.name}\n${file.content}`)
+          }
+        }
+        recordPerformance('prompt.context-build.complete', {
+          durationMs: elapsedPerformanceMs(contextBuildStartedAt),
+          instructionReadMs: elapsedPerformanceMs(instructionReadStartedAt),
+          instructionFileCount,
+          skillCount: enabledSkills.length,
+          skillsPromptChars,
+          contextBlockCount: blocks.length,
+          mcpToolCount: mcpToolDefs.length,
+        })
+
+        // Finish ACP initialization after local context work has run concurrently
+        // with process startup, then subscribe before sending the prompt.
+        if (!pid && jcodeSessionPromise) {
+          try {
+            const ks = await jcodeSessionPromise
+            if (!current()) { if (ks) void JCode.deleteSession(ks.id).catch(() => {}); return }
+            if (!ks) {
+              setError(t('chat.errors.sessionFailed'))
+              usePetStore.getState().onError()
+              return
+            }
+            pid = ks.id
+            useAppStore.getState().setSessionPiId(sid, pid)
+          } catch (error) {
+            setError(t('chat.errors.sessionFailed') + ': ' + (error instanceof Error ? error.message : String(error)))
+            usePetStore.getState().onError()
+            return
+          }
+        }
+
+        const subscribeStartedAt = startPerformanceTimer()
+        if (!current()) return
+        subscribed = pid!
+        await subscribeStream(pid!, sid)
+        recordPerformance('prompt.stream-subscription.ready', { durationMs: elapsedPerformanceMs(subscribeStartedAt) })
+
+        let enrichedContent = content
+        const allContextBlocks = [...blocks, ...projectFileInstructionBlocks.map((block) => `## Project Instruction File\n${block}`)]
+        const reference = projectContext(activeProject?.id,content)
+        if(reference) allContextBlocks.push(reference)
+        const protectionStartedAt = startPerformanceTimer()
+        await protect(activeProject?.id,activeProject?.path)
+        recordPerformance('prompt.project-protection.complete', { durationMs: elapsedPerformanceMs(protectionStartedAt), mode: workspaceMode })
+        if(!current()) return
+        if (allContextBlocks.length > 0) {
+          const header = activeAgent ? `[Agent: ${activeAgent.name}]` : '[Global Context]'
+          enrichedContent = `${header}\n---\n${allContextBlocks.join('\n\n')}\n---\n\n${content}`
+        }
+
+        // Optional UI hints are forwarded to the JCode adapter when present.
+        // An empty model is valid: JCode will use its configured default model.
+        if (!current()) return
+
+        usePetStore.getState().onThinking()
+
+        // The stock assistant adds no synthetic persona to ordinary JCode chat.
+        // Explicit user profiles, custom agents, named skills and voice retain their context.
+        const stockProfile = createAgentProfile(
+          'Cowork Assistant',
+          'General-purpose AI assistant for workspace tasks, coding, research, and automation.',
+        )
+        const stockAgent = !activeAgent || (
+          activeAgent.id === 'agent_default' &&
+          activeAgent.identity === stockProfile.identity &&
+          activeAgent.soul === stockProfile.soul &&
+          activeAgent.rules === 'Use available tools when needed. Ask before destructive actions.' &&
+          activeAgent.instructions === 'You are a helpful assistant. Use available tools when needed.' &&
+          !activeAgent.memory?.trim() && !activeAgent.memories?.length &&
+          activeAgent.conversationMode === stockProfile.conversationMode
+        )
+        const directInput = workspaceMode === 'cowork' && !activeProject &&
+          !workspaceDir && stockAgent && !agentStore.userProfile?.trim() &&
+          !agentSkillsBlock && !getVoiceConversation().active
+
+        const agentSystemPrompt = assembleAgentRuntimePrompt(
+          activeAgent && !directInput
+            ? assembleAgentSystemPrompt(activeAgent, {
+              userProfile: agentStore.userProfile,
+              voice: getVoiceConversation().active,
+              workspaceDir: workspaceDir ?? undefined,
+            })
+            : undefined,
+          agentSkillsBlock,
+        )
+
+        const promptOptions = {
+          signal: turn.controller.signal,
+          directInput,
+          systemPrompt: agentSystemPrompt,
+          workspaceDir: workspaceDir ?? undefined,
+          workspaceRoots: activeAgent?.workspaceRoots || [],
+          webSearchConfig: useWebSearchStore.getState().getActiveConfig(),
+          tools: mcpToolDefs,
+          allowedSseMcpToolNames: activeAgent ? allowedSseMcpToolNames : undefined,
+          permissionMode: activeAgent?.permissionMode,
+          permissionRules: activeAgent?.permissionRules,
+          executionMode: activeProject ? (activeProject.swarmMode ?? 'automatic') : undefined,
+          // Foreground project work follows JCode's lifecycle and the user's Stop action.
+          // Scheduled runs retain their existing time budgets.
+          executionTimeoutMs: 0,
+          images,
+        }
+
+        const acpRequestStartedAt = startPerformanceTimer()
+        recordPerformance('prompt.acp-request.begin', {
+          mode: workspaceMode,
+          submitToAcpDispatchMs: elapsedPerformanceMs(submitStartedAt),
+        })
+        let result = await JCode.prompt(pid!, freshRuntime ? withRestoredChatHistory(priorHistory, enrichedContent) : enrichedContent, promptOptions)
+        recordPerformance('prompt.acp-request.completed', { durationMs: elapsedPerformanceMs(acpRequestStartedAt), hadError: Boolean(result.error) })
+
+        // ACP session IDs are process-local. Recover automatically if an old
+        // Cowork session contains an ID from a JCode process that has exited.
+        if (!current()) return
+        if (result.error && /session not found/i.test(result.error)) {
+          try {
+            const fresh = await JCode.createSession(workspaceDir ?? undefined)
+            if (!current()) { void JCode.deleteSession(fresh.id).catch(() => {}); return }
+            streamUnsubsRef.current.get(pid!)?.()
+            streamUnsubsRef.current.delete(pid!)
+            pid = fresh.id
+            subscribed = pid
+            useAppStore.getState().setSessionPiId(sid, pid)
+            await subscribeStream(pid, sid)
+            if (!current()) return
+            result = await JCode.prompt(pid, withRestoredChatHistory(priorHistory, enrichedContent), promptOptions)
+          } catch (retryError) {
+            result = {
+              text: '',
+              error: retryError instanceof Error ? retryError.message : String(retryError),
+            }
+          }
+        }
+
+        flushPendingText(sid)
+        streamUnsubsRef.current.get(pid!)?.()
+        streamUnsubsRef.current.delete(pid!)
+
+        if (!current()) return
+        if (result.error) {
+          // A failed or interrupted runtime cannot be trusted to match SQLite.
+          // Do not automatically repeat an ambiguous, possibly side-effecting call.
+          // An early coordinator end is not a broken ACP connection. Keep
+          // native workers attached so their late status and reports can arrive.
+          // An edited turn must still roll back its uncommitted runtime.
+          if (!result.unfinishedWorkers || editId) {
+            useAppStore.getState().setSessionPiId(sid, undefined)
+            if (pid) void JCode.deleteSession(pid).catch(() => {})
+          }
+          setError(result.error)
+          if (!editId && useAppStore.getState().streamingMessage[sid]?.parts.length) finishStreaming(sid)
+          usePetStore.getState().onError()
+          if (getVoiceConversation().active) {
+            setVoiceConversation(false, 'error', result.error)
+          }
+          return
+        }
+
+        const sm = useAppStore.getState().streamingMessage[sid]
+        const msgID = sm?.messageID || pendingMessageId
+        if (editId && !result.text && !sm?.parts.some((part) => part.type === 'text' && part.text.trim())) {
+          setError('No replacement answer received. Original conversation kept.')
+          return
+        }
+        const accumulatedParts = (sm?.parts ?? []).map((part) => ({ ...part }))
+        const textPart = accumulatedParts.find(p => p.type === 'text')
+        if (textPart && 'text' in textPart && result.text) {
+          (textPart as any).text = result.text
+        }
+        // If no text part was created during streaming, ensure one exists
+        // (happens when model only emits thinking_delta but no text_delta)
+        if (!accumulatedParts.find(p => p.type === 'text')) {
+          // Use result text first, then fallback to last reasoning text
+          const fallbackText = result.text
+            || accumulatedParts.filter(p => p.type === 'reasoning').pop()?.text
+            || ''
+          accumulatedParts.push({
+            id: `pi-text-${Date.now()}`,
+            type: 'text', text: fallbackText,
+            sessionID: sid, messageID: msgID,
+          } as any)
+        }
+
+        const completedMessage: KiloMessage = {
+          info: { id: msgID, sessionID: sid, role: 'assistant', time: { created: Date.now() } },
+          parts: accumulatedParts,
+        }
+
+        await complete(completedMessage)
+        const responseText = accumulatedParts
+          .filter((part) => part.type === 'text' && 'text' in part)
+          .map((part) => ('text' in part ? part.text : ''))
+          .join('\n')
+        void speakVoiceConversationResponse(responseText)
+        useAppStore.getState().incrementFileTreeVersion()
+        usePetStore.getState().onResponded()
+      } catch (reason) {
+        if (!turn.cancelled) setError(reason instanceof Error ? reason.message : String(reason))
+      } finally {
+        // Failed edits must not keep a runtime containing an uncommitted branch.
+        if (turn.editing && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId) {
+          const runtime = useAppStore.getState().sessions.find((item) => item.id === sessionId)?.piId
+          useAppStore.getState().setSessionPiId(sessionId, undefined)
+          if (runtime) void JCode.deleteSession(runtime).catch(() => {})
+        }
+        if (subscribed) {
+          streamUnsubsRef.current.get(subscribed)?.()
+          streamUnsubsRef.current.delete(subscribed)
+        }
+        if (useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId) store.discardStream(sessionId)
+        if (useApprovals.getState()[sessionId]) useApprovals.setState({ [sessionId]: null })
+        promptTimingsRef.current.delete(sessionId)
+        turns.delete(sessionId)
+      }
     },
-    [activeSessionId, session, t, startStreaming, finishStreaming, commitStreamingMessage, addMessage, updateSessionTitle, appendStreamingDelta, subscribeStream, isReadOnlySession, workspaceMode, workspaceDir, createModeSession, pendingEditMessage, deleteMessagesFrom],
+    [activeSessionId, session, t, startStreaming, finishStreaming, commitStreamingMessage, addMessage, updateSessionTitle, appendStreamingDelta, subscribeStream, isReadOnlySession, workspaceMode, workspaceDir, activeProject, createModeSession, deleteMessagesFrom, flushPendingText],
   )
 
   useEffect(() => {
@@ -412,41 +771,49 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     ? (sessions.find((s) => s.id === activeSessionId) as any)?.piId ?? ''
     : ''
 
-  const handleEditMessage = useCallback((message: KiloMessage) => {
-    if (message.info.role !== 'user' || !activeSessionId) return
-    const content = message.parts
-      .filter((part) => part.type === 'text')
-      .map((part) => 'text' in part ? part.text : '')
-      .join('\n')
-      .trim()
-    if (!content) return
-
-    // Do not mutate the conversation merely by clicking Edit. Keep the original
-    // turns intact until the revised prompt is actually submitted.
-    setPendingEditMessage({ sessionId: activeSessionId, messageId: message.info.id })
-    setDraftValue(content)
-  }, [activeSessionId])
+  const handleEditMessage = useCallback((message: KiloMessage, revision: string) => {
+    if (!canSubmit() || message.info.sessionID !== activeSessionId || message.info.role !== 'user') return
+    void handleSubmit(revision, undefined, message.info.id)
+  }, [activeSessionId, canSubmit, handleSubmit])
 
   const handleDeleteMessage = useCallback((message: KiloMessage) => {
-    if (!activeSessionId) return
+    if (!activeSessionId || turns.has(activeSessionId)) return
     if (message.info.role === 'user') {
       // Keep the conversation coherent: deleting a prompt also removes its following response/tool work.
       deleteMessagesFrom(activeSessionId, message.info.id)
     } else {
       deleteMessage(activeSessionId, message.info.id)
     }
+    const runtime = useAppStore.getState().sessions.find((item) => item.id === activeSessionId)?.piId
+    if (runtime) {
+      useAppStore.getState().setSessionPiId(activeSessionId, undefined)
+      void JCode.deleteSession(runtime).catch(() => {})
+    }
   }, [activeSessionId, deleteMessage, deleteMessagesFrom])
 
   const abort = useCallback(() => {
+    const turn = activeSessionId ? turns.get(activeSessionId) : undefined
+    if (turn?.saving) return
+    if (activeSessionId) useApprovals.setState({ [activeSessionId]: null })
+    if (turn) {
+      turn.cancelled = true
+      turn.controller.abort()
+    }
+    if (activeSessionId) flushPendingText(activeSessionId)
     if (activeJCodeSessionId) {
-      JCode.abortSession(activeJCodeSessionId)
+      useAppStore.getState().setSessionPiId(activeSessionId!, undefined)
+      void JCode.stopSession(activeJCodeSessionId).catch(console.warn)
       streamUnsubsRef.current.get(activeJCodeSessionId)?.()
       streamUnsubsRef.current.delete(activeJCodeSessionId)
     }
-    if (activeSessionId) finishStreaming(activeSessionId)
+    if (activeSessionId) {
+      const store = useAppStore.getState()
+      if (turn?.editing || !store.streamingMessage[activeSessionId]?.parts.length) store.discardStream(activeSessionId)
+      else finishStreaming(activeSessionId)
+    }
     if (getVoiceConversation().active) setVoiceConversation(false)
     usePetStore.getState().onResponded()
-  }, [activeJCodeSessionId, activeSessionId, finishStreaming])
+  }, [activeJCodeSessionId, activeSessionId, finishStreaming, flushPendingText])
 
   // ── File/folder drag into message area ──
 
@@ -510,7 +877,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
               name.endsWith('.webp') ? 'image/webp' :
               name.endsWith('.bmp') ? 'image/bmp' : 'image/jpeg'
             const text = `[Image: ${name}](${path})`
-            if (!(workspaceMode === 'code' ? useAppStore.getState().codeActiveSessionId : useAppStore.getState().activeSessionId)) createModeSession()
             await handleSubmit(text, [{ data: base64, mimeType }])
           } catch {
             await handleSubmit(`[File: ${name}](${path})`)
@@ -521,12 +887,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         if (isDir) {
           // Do not recursively enumerate a dropped folder in the UI thread.
           // Send the folder reference and let JCode inspect it when needed.
-          if (!(workspaceMode === 'code' ? useAppStore.getState().codeActiveSessionId : useAppStore.getState().activeSessionId)) createModeSession()
           await handleSubmit(`[Folder: ${name}](${path})`)
           return
         }
 
-        if (!(workspaceMode === 'code' ? useAppStore.getState().codeActiveSessionId : useAppStore.getState().activeSessionId)) createModeSession()
         await handleSubmit(`[File: ${name}](${path})`)
         return
       }
@@ -541,7 +905,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       if (nonZipFiles.length === 0) return
 
       const refs = nonZipFiles.map((file) => `[File: ${file.name}](os-file://${file.name})`).join('\n')
-      if (!(workspaceMode === 'code' ? useAppStore.getState().codeActiveSessionId : useAppStore.getState().activeSessionId)) createModeSession()
       await handleSubmit(refs)
     } catch (error) {
       console.error('[ChatView] drop failed:', error)
@@ -551,19 +914,25 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     }
   }, [handleSubmit, workspaceMode, createModeSession])
   const isStreaming = useAppStore((state) => !!(activeSessionId && state.streamingMessage[activeSessionId]?.isStreaming))
+  const nativeWorkersActive = useNativeRosters(state => hasActiveNativeWorkers(state[activeJCodeSessionId]))
+  const composerBusy = isStreaming || nativeWorkersActive
 
   const filePreview = useFilePreviewStore((s) => s.preview)
 
   if (!activeSessionId) {
-    const homeSessions = useAppStore.getState().sessions
-      .slice()
+    const codeIds = new Set(useAppStore.getState().codeSessionIds)
+    for (const project of useWorkspaceStore.getState().codeProjects) {
+      if (project.sessionId) codeIds.add(project.sessionId)
+    }
+    const homeSessions = sessions
+      .filter((item) => codeIds.has(item.id) === (workspaceMode === 'code'))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 3)
 
     return (
       <div className="cowork-home flex-1 h-full overflow-auto bg-bg">
         <div className="min-h-full flex flex-col">
-          <div className="flex-1 flex flex-col items-center pt-[264px] px-8">
+          <div className="flex-1 flex flex-col items-center pt-[clamp(48px,20vh,220px)] px-6">
             <div className="mb-11 flex items-center justify-center gap-3">
               <div className="h-10 w-10 grid place-items-center text-[#df7650]"><Asterisk size={39} strokeWidth={1.7}/></div>
               <h1 className="cowork-home-greeting font-serif text-[39px] leading-none tracking-[-0.04em]" style={{ color: "var(--color-text)" }}>
@@ -572,39 +941,33 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             </div>
 
             <div className="w-full max-w-[674px]">
-              <ChatInput
+              <ChatInput key={composerKey} draftKey={composerKey} canSubmit={canSubmit}
                 onSubmit={handleSubmit}
                 onAbort={abort}
-                isStreaming={false}
+                isStreaming={composerBusy}
                 variant="hero"
                 placeholder="Type / for skills"
               />
             </div>
 
             <div className="w-full max-w-[674px] -mt-1">
-              <div className="h-9 flex items-center gap-2 px-6 text-[12px]" style={{ color: 'var(--color-text-secondary)' }}>
-                <FolderKanban size={14}/>
-                <span>Project or folder</span>
-                <ChevronDown size={13}/>
-                <span className="ml-auto" style={{ color: 'var(--color-text-tertiary)' }}>ⓘ</span>
-              </div>
+              <button type="button" onClick={onOpenProjects} className="h-9 flex items-center gap-2 px-6 text-xs text-text-secondary hover:text-text">
+                <FolderKanban size={14}/>Open projects<ChevronDown size={13}/>
+              </button>
             </div>
 
             <div className="w-full max-w-[674px] mt-12">
-              <div className="flex items-end justify-between mb-3">
-                <span className="text-[12px]" style={{ color: 'var(--color-text-secondary)' }}>Active</span>
-                <button className="text-[12px] hover:text-text" style={{ color: 'var(--color-text-secondary)' }}>Clear active</button>
-              </div>
+              <h2 className="mb-3 text-xs text-text-secondary">Recent chats</h2>
               {homeSessions.length > 0 ? (
                 <div className="px-1">
-                  {homeSessions.slice(0, 1).map(session => (
+                  {homeSessions.map(session => (
                     <button key={session.id} onClick={() => { setModeActiveSession(session.id) }}
                       className="w-full text-left flex items-center gap-3 py-1.5 hover:bg-surface-hover rounded-md">
                       <span style={{ color: 'var(--color-text-secondary)' }}>☷</span>
                       <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]"/>
                       <div className="min-w-0">
                         <div className="text-[12px] truncate" style={{ color: 'var(--color-text)' }}>{session.title || 'Untitled task'}</div>
-                        <div className="text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>recently</div>
+                        <div className="text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>{new Date(session.updatedAt).toLocaleString()}</div>
                       </div>
                     </button>
                   ))}
@@ -612,12 +975,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
               ) : (
                 <div className="flex items-center gap-3 px-1 py-2" style={{ color: 'var(--color-text-secondary)' }}>
                   <span className="text-text-secondary">☷</span>
-                  <span className="text-[12px]">No active tasks</span>
+                  <span className="text-[12px]">No recent chats</span>
                 </div>
               )}
 
-              <div className="mt-12 mb-2 text-[12px]" style={{ color: 'var(--color-text-secondary)' }}>Scheduled</div>
-              <div className="h-24" />
             </div>
           </div>
         </div>
@@ -635,15 +996,6 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     >
       {/* Main chat area */}
       <div className="flex-1 min-h-0 min-w-0 flex flex-col bg-transparent h-full overflow-hidden relative">
-        {!embedded && <div className="absolute top-4 right-4 z-40">
-          <button
-            onClick={handleToggleLeftPanel}
-            className="inline-flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-[11px] font-semibold text-text-secondary transition-colors duration-150 hover:border-accent/30 hover:text-accent"
-          >
-            {leftPanelMode === 'files' ? <MessagesSquare size={14} /> : <FolderTree size={14} />}
-            {leftPanelMode === 'files' ? t('chat.layout.backToSessions') : t('chat.layout.openFiles')}
-          </button>
-        </div>}
         {isDragOver && dragTargetZone === 'message' && (
           <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none rounded-[inherit]">
             <div className="w-full h-full mx-4 my-4 rounded-[28px] border-2 border-dashed border-accent/50 bg-accent/5 backdrop-blur-[2px] flex flex-col items-center justify-center gap-4 animate-fade-in">
@@ -657,7 +1009,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         )}
         <div className="flex-1 min-h-0 min-w-0 h-full flex flex-col overflow-hidden relative bg-transparent">
           {activeSessionId && session && !isEmpty && (
-            <div className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-5 pr-24 text-[13px]">
+            <div className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-5 text-[13px]">
               <button
                 type="button"
                 onClick={() => { if (workspaceMode === 'cowork') onOpenProjects?.() }}
@@ -677,10 +1029,14 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             </div>
           )}
           <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
+          {error && isEmpty && <div role="alert" className="p-3 text-red-500">{error}</div>}
           <AnimatePresence mode="wait">
-            {isEmpty ? (
+
+            {loadingHistory ? (
+              <div role="status" key="loading" className="m-auto space-y-3 text-sm text-text-secondary motion-safe:animate-pulse">{error ? <button onClick={() => void useAppStore.getState().loadMessages(activeSessionId!)}>Retry loading</button> : 'Loading conversation…'}</div>
+            ) : isEmpty ? (
               <motion.div
-                key="empty-task"
+                key={composerKey + "/empty"}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 className="h-full flex flex-col items-center justify-center px-4"
@@ -694,10 +1050,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                       Start a task and JCode will work through it with you.
                     </p>
                   </div>
-                  <ChatInput
+                  <ChatInput key={composerKey} draftKey={composerKey} canSubmit={canSubmit}
                     onSubmit={handleSubmit}
                     onAbort={abort}
-                    isStreaming={false}
+                    isStreaming={composerBusy}
                     variant="hero"
                     placeholder="What would you like me to do?"
                   />
@@ -710,7 +1066,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                 </div>
               </motion.div>
             ) : (
-              <motion.div key={activeSessionId} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }} className="h-full flex flex-col w-full max-w-none mx-auto relative overflow-hidden px-1">
+              <motion.div key={activeSessionId} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.08 }} className="h-full flex flex-col w-full max-w-none mx-auto relative overflow-hidden px-1">
                 {session && (session.sourceLabel || session.readOnly) && (
                   <div className="sticky top-0 z-10 px-3 pt-2">
                     <div className="rounded-lg border border-border bg-surface px-4 py-3">
@@ -735,7 +1091,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                     </div>
                   </div>
                 )}
-                <MessageList sessionId={activeSessionId!} onEdit={handleEditMessage} onDelete={handleDeleteMessage} />
+                <MessageList sessionId={activeSessionId!} onEdit={isReadOnlySession || composerBusy ? undefined : handleEditMessage} onDelete={isReadOnlySession || composerBusy ? undefined : handleDeleteMessage} canRestorePrompt={!isReadOnlySession && !composerBusy} />
                 {error && (
                   <div className="absolute top-6 left-4 right-4 z-20 flex items-center gap-4 p-4 rounded-lg bg-surface text-red-500 text-[13px] font-semibold border border-red-500/20 shadow-lg">
                     <span>{error}</span>
@@ -760,14 +1116,13 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                 </div>
               </div>
             )}
-            <ChatInput
+            {!isEmpty && <ChatInput key={composerKey} draftKey={composerKey} canSubmit={canSubmit}
                   onSubmit={handleSubmit}
                   onAbort={abort}
-                  isStreaming={isStreaming}
+                  isStreaming={composerBusy}
                   disabled={isReadOnlySession}
                   placeholder={isReadOnlySession ? t('chat.session.readOnlyPlaceholder') : t('chat.input.placeholder')}
-                  draftValue={draftValue}
-                />
+                />}
           </div>
         </div>
       </div>
@@ -826,7 +1181,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
                     {pendingApproval.reason}
                   </p>
                 )}
-                {pendingApproval.args && (
+                {!!pendingApproval.args && (
                   <div>
                     <pre className="text-[11px] font-mono text-text-secondary/80 bg-surface border border-border-light/40 rounded-lg p-3 max-h-36 overflow-auto whitespace-pre-wrap leading-relaxed">
                       {JSON.stringify(pendingApproval.args, null, 2)}

@@ -21,6 +21,15 @@ export function MCPSettings() {
   const { servers, serverStatuses, removeServer, toggleServer, refreshServer, refreshAllServers } =
     useMCPStore();
   const [showAddModal, setShowAddModal] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const changeAvailability = async (name: string) => {
+    setPending(name); setError(null); setSaved(false);
+    try { await toggleServer(name); setSaved(true); }
+    catch (e) { setError(String(e)); }
+    finally { setPending(null); }
+  };
   const [expandedServer, setExpandedServer] = useState<string | null>(null);
 
   const handleRefreshAll = async () => {
@@ -54,6 +63,8 @@ export function MCPSettings() {
         </div>
       </div>
 
+      {error && <p role="alert" className="text-sm text-[var(--color-error)]">{error}</p>}
+      {saved && <p role="status" className="text-sm text-[var(--color-text-secondary)]">Availability saved. Existing JCode sessions may retain their connections. Finish active work and restart the JCode daemon if needed; OAuth credentials are unchanged.</p>}
       {servers.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 px-4 border-2 border-dashed border-[var(--color-border)] rounded-[var(--radius-lg)] bg-[var(--color-surface-secondary)]/50">
           <div className="w-16 h-16 bg-[var(--color-accent-muted)] rounded-full flex items-center justify-center mb-4">
@@ -75,8 +86,9 @@ export function MCPSettings() {
               onToggleExpand={() =>
                 setExpandedServer(expandedServer === server.name ? null : server.name)
               }
-              onToggle={() => toggleServer(server.name)}
-              onRemove={() => removeServer(server.name)}
+              busy={pending !== null}
+              onToggle={() => void changeAvailability(server.name)}
+              onRemove={() => { if (window.confirm(`Remove ${server.name} from Orbito? Disable it instead to keep configuration.`)) removeServer(server.name) }}
               onRefresh={() => refreshServer(server.name)}
             />
           ))}
@@ -92,6 +104,7 @@ interface MCPServerCardProps {
   server: MCPServerConfig;
   status?: { status: string; error?: string; tools: MCPTool[]; resources: MCPResource[] };
   expanded: boolean;
+  busy: boolean;
   onToggleExpand: () => void;
   onToggle: () => void;
   onRemove: () => void;
@@ -102,6 +115,7 @@ function MCPServerCard({
   server,
   status,
   expanded,
+  busy,
   onToggleExpand,
   onToggle,
   onRemove,
@@ -114,9 +128,10 @@ function MCPServerCard({
     'auth-required': 'bg-orange-500 animate-pulse',
     error: 'bg-[var(--color-error)]',
     disabled: 'bg-[var(--color-text-tertiary)]',
+    configured: 'bg-[var(--color-text-secondary)]',
   };
 
-  const currentStatus = server.disabled ? 'disabled' : status?.status || 'disabled';
+  const currentStatus = server.disabled ? 'disabled' : status?.status || 'configured';
 
   return (
     <div className={`group transition-all duration-300 border ${
@@ -142,12 +157,17 @@ function MCPServerCard({
               <div className={`w-2 h-2 rounded-full ${statusColors[currentStatus]}`} />
             </div>
             <p className="text-xs text-[var(--color-text-secondary)] truncate mt-0.5 uppercase tracking-wider font-bold opacity-60">
-              {server.type} {t('mcp.protocol')}
+              {server.type} · {currentStatus === "configured" ? "Configured · JCode managed" : currentStatus}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-3">
           <button
+            role="switch"
+            aria-checked={!server.disabled}
+            aria-label={`${server.disabled ? "Enable" : "Disable"} ${server.name}`}
+            title={server.disabled ? "Enable server" : "Disable server (keep configuration)"}
+            disabled={busy}
             onClick={(e) => {
               e.stopPropagation();
               onToggle();
@@ -159,9 +179,9 @@ function MCPServerCard({
             }`}
           >
             {!server.disabled ? (
-              <><Power className="w-3.5 h-3.5" /> {t('mcp.online')}</>
+              <><Power className="w-3.5 h-3.5" /> Enabled</>
             ) : (
-              <><PowerOff className="w-3.5 h-3.5" /> {t('mcp.offline')}</>
+              <><PowerOff className="w-3.5 h-3.5" /> Disabled</>
             )}
           </button>
 
@@ -173,7 +193,8 @@ function MCPServerCard({
               onRefresh();
             }}
             className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-accent)] hover:bg-[var(--color-accent-muted)] rounded-lg transition-all"
-            title={t('mcp.refresh')}
+            disabled={busy || !!server.disabled}
+            title="Refresh configuration/status"
           >
             <RefreshCw className="w-4 h-4" />
           </button>

@@ -66,7 +66,7 @@
 
   body {
     font-family: var(--font-sans);
-    font-size: 14px;
+    font-size: var(--type-control);
     line-height: 1.5;
     background-color: var(--color-bg);
     color: var(--color-text);
@@ -202,7 +202,7 @@
 
 .section-eyebrow {
   color: var(--color-text-tertiary);
-  font-size: 10px;
+  font-size: var(--type-caption);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -246,7 +246,7 @@ textarea[data-slot="input"] {
   background: var(--color-accent);
   color: var(--color-accent-foreground);
   font-weight: 700;
-  font-size: 0.8125rem;
+  font-size: var(--type-control);
   line-height: 1;
   letter-spacing: 0.01em;
   transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
@@ -282,7 +282,7 @@ textarea[data-slot="input"] {
   background: var(--color-surface-secondary);
   color: var(--color-text-secondary);
   font-weight: 600;
-  font-size: 0.8125rem;
+  font-size: var(--type-control);
   line-height: 1;
   letter-spacing: 0.01em;
   transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
@@ -316,7 +316,7 @@ textarea[data-slot="input"] {
   background: transparent;
   color: var(--color-text-tertiary);
   font-weight: 600;
-  font-size: 0.8125rem;
+  font-size: var(--type-control);
   line-height: 1;
   transition: background-color 0.16s ease, color 0.16s ease;
   border: none;
@@ -338,7 +338,7 @@ textarea[data-slot="input"] {
   background: transparent;
   color: var(--color-text-tertiary);
   font-weight: 600;
-  font-size: 0.8125rem;
+  font-size: var(--type-control);
   line-height: 1;
   transition: background-color 0.16s ease, color 0.16s ease;
   border: none;
@@ -365,17 +365,17 @@ textarea[data-slot="input"] {
 
 
 /* Cowork desktop shell */
-.title-control{width:44px;height:100%;display:flex;align-items:center;justify-content:center;color:#817a72;font-size:16px;transition:background .15s,color .15s}
+.title-control{width:44px;height:100%;display:flex;align-items:center;justify-content:center;color:#817a72;font-size: var(--type-body);transition:background .15s,color .15s}
 .title-control:hover{background:#f0ece7;color:#302c28}
-.cowork-nav-item{width:100%;height:36px;border-radius:8px;display:flex;align-items:center;gap:10px;padding:0 11px;color:#6f6861;font-size:12px;text-align:left;transition:background .15s,color .15s}
+.cowork-nav-item{width:100%;height:36px;border-radius:8px;display:flex;align-items:center;gap:10px;padding:0 11px;color:#6f6861;font-size: var(--type-caption);text-align:left;transition:background .15s,color .15s}
 .cowork-nav-item:hover{background:#ebe7e2;color:#302c28}
 .cowork-nav-item.active{background:#e9e4de;color:#302c28;font-weight:600}
 
-.menu-row{width:100%;display:flex;align-items:center;gap:9px;height:32px;padding:0 9px;border-radius:7px;color:#5f5851;font-size:11px;text-align:left;transition:background .12s,color .12s}.menu-row:hover{background:#f2eee9;color:#302c28}.menu-row svg{flex:none;color:#817a72}
+.menu-row{width:100%;display:flex;align-items:center;gap:9px;height:32px;padding:0 9px;border-radius:7px;color:#5f5851;font-size: var(--type-caption);text-align:left;transition:background .12s,color .12s}.menu-row:hover{background:#f2eee9;color:#302c28}.menu-row svg{flex:none;color:#817a72}
 
 /* Cowork reference home */
 .title-icon{height:30px;width:30px;border-radius:7px;display:grid;place-items:center;color:#77716b;transition:background .12s,color .12s}.title-icon:hover{background:#f0eeeb;color:#302c28}
-.home-nav-row{height:34px;width:100%;display:flex;align-items:center;justify-content:space-between;padding:0 8px;color:#706963;font-size:12px;text-align:left}.home-nav-row:hover{color:#302c28}
+.home-nav-row{height:34px;width:100%;display:flex;align-items:center;justify-content:space-between;padding:0 8px;color:#706963;font-size: var(--type-caption);text-align:left}.home-nav-row:hover{color:#302c28}
 
 /* Chat message actions */
 .message-action-button {
@@ -388,7 +388,7 @@ textarea[data-slot="input"] {
   border-radius: 7px;
   background: transparent;
   color: var(--color-text-tertiary);
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 600;
   cursor: pointer;
   transition: background-color .14s ease, color .14s ease;
@@ -465,7 +465,7 @@ textarea[data-slot="input"] {
 /* Keep the chat close to Claude's restrained typography. */
 html, body, #root {
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 15px;
+  font-size: var(--type-body);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -525,14 +525,14 @@ html, body, #root {
 }
 body {
   font-family: Inter, "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 15px;
+  font-size: var(--type-body);
   line-height: 1.55;
   letter-spacing: -0.008em;
 }
 .cowork-nav-item {
   min-height: 38px;
   height: 38px;
-  font-size: 13px;
+  font-size: var(--type-control);
   font-weight: 500;
   color: #5d5750;
   letter-spacing: -0.01em;
@@ -541,26 +541,26 @@ body {
 .menu-row {
   min-height: 34px;
   height: 34px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   font-weight: 500;
   color: #514b45;
 }
 .home-nav-row {
   min-height: 36px;
   height: 36px;
-  font-size: 13px;
+  font-size: var(--type-control);
   color: #5d5750;
 }
 .message-action-button {
   min-height: 28px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   font-weight: 500;
 }
 .prose,
 .prose p,
 .prose li,
 .prose blockquote {
-  font-size: 15.5px;
+  font-size: var(--type-body);
   line-height: 1.75;
   color: var(--color-text);
 }
@@ -597,10 +597,12 @@ textarea::placeholder { color: #817b73; opacity: 1; }
 
 /* ── Professional UI polish: typography, density, contrast and surfaces ── */
 :root {
-  --ui-font-size: 14px;
-  --ui-font-size-small: 12px;
-  --ui-font-size-label: 12px;
-  --ui-font-size-heading: 15px;
+  /* Scale text independently of rem-based spacing, panels and icons. */
+  --type-caption: 11px;
+  --type-label: 12px;
+  --type-control: 13px;
+  --type-body: 16px;
+  --type-title: 22px;
   --ui-control-height: 34px;
   --ui-radius: 8px;
   --ui-space-1: 4px;
@@ -610,7 +612,7 @@ textarea::placeholder { color: #817b73; opacity: 1; }
 }
 
 body {
-  font-size: var(--ui-font-size);
+  font-size: var(--type-control);
   line-height: 1.5;
   letter-spacing: -0.01em;
 }
@@ -656,31 +658,31 @@ button {
   min-height: 34px;
   padding: 0 13px;
   border-radius: var(--ui-radius);
-  font-size: 13px;
+  font-size: var(--type-control);
   font-weight: 600;
 }
 .btn-ghost, .btn-ghost-danger {
   min-height: 30px;
   padding: 0 9px;
   border-radius: 7px;
-  font-size: 13px;
+  font-size: var(--type-control);
   font-weight: 500;
 }
 .settings-section { padding: 18px 0; }
 .section-eyebrow {
-  font-size: 11px;
+  font-size: var(--type-caption);
   letter-spacing: .075em;
 }
 
 /* Message typography: comfortable reading, with tighter vertical rhythm. */
 .chat-scroll-area {
-  font-size: 16px;
+  font-size: var(--type-body);
   line-height: 1.65;
 }
 .chat-scroll-area .prose,
 .chat-scroll-area [class~="prose"] {
   max-width: none;
-  font-size: 16px;
+  font-size: var(--type-body);
   line-height: 1.68;
   letter-spacing: -0.012em;
 }
@@ -696,6 +698,14 @@ button {
   margin-top: 1.15em;
   margin-bottom: .45em;
 }
+.chat-scroll-area .prose h1,
+.chat-scroll-area [class~="prose"] h1 { font-size: var(--type-title); }
+.chat-scroll-area .prose h2,
+.chat-scroll-area [class~="prose"] h2 { font-size: var(--type-body); }
+.chat-scroll-area .prose h3,
+.chat-scroll-area [class~="prose"] h3 { font-size: var(--type-body); }
+.chat-scroll-area .prose h4,
+.chat-scroll-area [class~="prose"] h4 { font-size: var(--type-body); }
 .chat-scroll-area .prose :is(ul, ol),
 .chat-scroll-area [class~="prose"] :is(ul, ol) {
   padding-left: 1.35em;
@@ -713,16 +723,16 @@ button {
 
 /* Navigation and utility labels have a clear, consistent hierarchy. */
 .cowork-nav-item, .home-nav-row {
-  font-size: 13px;
+  font-size: var(--type-control);
   line-height: 1.35;
   border-radius: 7px;
 }
 .menu-row {
   min-height: 32px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   border-radius: 7px;
 }
-.title-control { width: 44px; font-size: 15px; }
+.title-control { width: 44px; font-size: var(--type-body); }
 .title-icon { transition: background-color .14s ease, color .14s ease; }
 .home-nav-row svg, .cowork-nav-item svg { flex-shrink: 0; }
 
@@ -795,7 +805,7 @@ button {
 .dark .chat-scroll-area .prose td,
 .dark .chat-scroll-area .prose th {
   color: #f0efed;
-  font-size: 16px;
+  font-size: var(--type-body);
   line-height: 1.72;
   font-weight: 400;
 }
@@ -965,4 +975,47 @@ button {
 }
 .dark .code-workspace button:disabled {
   color: var(--color-text-tertiary);
+}
+
+/* A narrow Code pane should keep the composer usable with either drawer open. */
+.code-workspace { container-type: inline-size; }
+@container (max-width: 1140px) {
+  .code-workspace > main > aside:last-child {
+    position: absolute;
+    inset: 0 0 0 auto;
+    max-width: 100%;
+    z-index: 22;
+    box-shadow: -6px 0 18px rgb(0 0 0 / 10%);
+  }
+}
+@container (max-width: 680px) {
+  .code-workspace > main > aside:first-child {
+    position: absolute;
+    inset: 0 auto 0 0;
+    max-width: 100%;
+    z-index: 21;
+    box-shadow: 6px 0 18px rgb(0 0 0 / 10%);
+  }
+  .code-workspace > header > div:last-child { margin-left: 0; width: 100%; }
+}
+
+
+/* Bridge legacy pixel utilities to the same five roles as new components. */
+.text-xs, .text-\[8px\], .text-\[9px\], .text-\[10px\], .text-\[11px\] {
+  font-size: var(--type-caption);
+}
+.text-sm, .text-\[12px\] {
+  font-size: var(--type-label);
+}
+.text-base, .text-\[13px\], .text-\[14px\] {
+  font-size: var(--type-control);
+}
+.text-\[15px\], .text-\[16px\] {
+  font-size: var(--type-body);
+}
+.text-lg, .text-\[18px\], .text-\[20px\] {
+  font-size: var(--type-body);
+}
+.text-xl, .text-2xl, .text-3xl, .text-4xl, .text-\[22px\], .text-\[24px\], .text-\[28px\], .text-\[30px\], .text-\[32px\], .text-\[34px\], .text-\[39px\] {
+  font-size: var(--type-title);
 }

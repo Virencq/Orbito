@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { saveGlobalInstructions } from '../../utils/jcodeClient'
 import { RefreshCw, Save } from 'lucide-react'
 import { ScrollShadow } from '@heroui/react'
 
@@ -28,7 +29,7 @@ export function GlobalInstructionsSettings() {
     setSaving(true)
     setMessage('')
     try {
-      const result = await invoke<{ path: string }>('jcode_save_global_instructions', { content })
+      const result = await saveGlobalInstructions(content)
       setPath(result.path)
       setMessage('Global instructions saved.')
     } catch (error) {

@@ -1,3 +1,4 @@
+import { ProjectDuplicates } from './ProjectDuplicates'
 import { useMemo, useState } from 'react'
 import { FolderOpen, FolderKanban, Pin, Plus, Search, ArrowUpDown, Trash2, MessageSquarePlus } from 'lucide-react'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -37,6 +38,7 @@ export function ProjectsPage({ onOpenProject, onNewChat }: { onOpenProject?: (pr
         <div className="flex items-center justify-between mb-8">
           <h1 className="font-serif text-[30px] tracking-[-0.03em]" style={{ color: 'var(--color-text)' }}>Projects</h1>
           <div className="flex items-center gap-3">
+            <ProjectDuplicates/>
             <button onClick={() => setSearchOpen(v => !v)} className="h-9 w-9 grid place-items-center rounded-lg hover:bg-surface-hover" style={{ color: 'var(--color-text-secondary)' }} title="Search projects"><Search size={18}/></button>
             <button onClick={() => setSort(v => v === 'updated' ? 'name' : 'updated')} className="h-9 w-9 grid place-items-center rounded-lg hover:bg-surface-hover" style={{ color: 'var(--color-text-secondary)' }} title="Sort projects"><ArrowUpDown size={17}/></button>
             <button onClick={() => void createProject()} className="h-9 rounded-lg px-4 text-[13px] font-semibold hover:opacity-90 inline-flex items-center gap-2" style={{ backgroundColor: 'var(--color-text)', color: 'var(--color-bg)' }}><Plus size={15}/> New project</button>

@@ -1,10 +1,21 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { applyTypography } from './config/typography'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import type { ToolPart } from './types'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { ChevronRight, FolderKanban, History, Lightbulb, Menu, Plus, Settings, X, Pencil, Columns2, ArrowLeft, ArrowRight } from 'lucide-react'
 import { ChatView } from './components/chat'
 import { LeftNav, ResizeHandle } from './components/layout/LeftNav'
+import { SwarmActivityPanel, isNativeSubagent, isSwarmSpawnAttempt } from './components/workspace/SwarmActivityPanel'
+import { useTaskStore } from './stores/taskStore'
+import { useNativeRosters } from './utils/swarmRoster'
 
 // Keep the primary chat eager, but load secondary workspaces on demand.
+const Operations = lazy(()=>import('./components/workspace/Operations'))
+function OperationsButton(){
+  const count=useTaskStore(s=>s.tasks.filter(t=>t.lastStatus==='failed'||t.lastStatus==='waiting_for_approval').length)
+  return <button className="rounded-lg px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover" title="Operations · Ctrl+K to search" onClick={()=>window.dispatchEvent(new Event('orbito:operations'))}>Operations{count?' · '+count:''}</button>
+}
 const SettingsModal = lazy(() => import('./components/settings').then((m) => ({ default: m.SettingsModal })))
 const TasksPage = lazy(() => import('./components/tasks').then((m) => ({ default: m.TasksPage })))
 const WorkforcePage = lazy(() => import('./components/workforce/WorkforcePage').then((m) => ({ default: m.WorkforcePage })))
@@ -27,7 +38,7 @@ import { initDatabase } from './utils/database'
 import { getAllSessions, createSession as dbCreateSession, saveMessage as dbSaveMessage } from './utils/database'
 import { probeJCode } from './utils/jcodeClient'
 import { getActiveTokens } from './themes'
-import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from './utils/performanceDiagnostics'
+import { flush, recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from './utils/performanceDiagnostics'
 
 import type { Page } from './types/navigation'
 export type { Page } from './types/navigation'
@@ -48,6 +59,7 @@ function OrbitoTitleBar({ onToggleSidebar, onToggleRightPanel, onBack, onForward
         <button onClick={onToggleRightPanel} className="title-icon" title="Toggle project panel" aria-label="Toggle project panel"><Columns2 size={16}/></button>
         <button onClick={onBack} className="title-icon" title="Back" aria-label="Back"><ArrowLeft size={17}/></button>
         <button onClick={onForward} className="title-icon" title="Forward" aria-label="Forward"><ArrowRight size={17}/></button>
+        <OperationsButton/>
       </div>
     </header>
   )
@@ -60,7 +72,27 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
   onAddScheduled: () => void
   codeMode: boolean
 }) {
-  const workspaceDir = useAppStore((s) => codeMode ? s.codeWorkspaceDir : s.workspaceDir)
+  const sessionId = useAppStore((s) => codeMode ? s.codeActiveSessionId : s.activeSessionId)
+  const codeDir = useAppStore((s) => s.codeWorkspaceDir)
+  const liveChat = useAppStore((s) => !!(sessionId && s.streamingMessage[sessionId]?.isStreaming))
+  const swarmParts = useAppStore(useShallow((s) => {
+    if (!sessionId) return []
+    const stream = s.streamingMessage[sessionId]
+    const messages = s.sessionMessages[sessionId] ?? []
+    // Keep the last turn's real roster after the streaming record is committed.
+    const latest = messages[messages.length - 1]
+    const parts = stream ? stream.parts : latest?.info.role === 'assistant' ? latest.parts : []
+    return parts.filter((part): part is ToolPart => part.type === 'tool' && (isNativeSubagent(part) || isSwarmSpawnAttempt(part) || part.tool === 'jcode_notice'))
+  }))
+  const root = useAppStore((s) => s.sessions.find(session => session.id === sessionId)?.piId)
+  const roster = useNativeRosters(s => root ? s[root] : undefined)
+  // Prefer actual process-scoped snapshots, including late idle updates.
+  // Saved turn parts are historical only when the process is no longer observed.
+  const workers = roster?.workers.length ? roster.workers : swarmParts.filter(isNativeSubagent)
+  const attempts = swarmParts.filter(isSwarmSpawnAttempt)
+  const notices = roster?.notices.length ? roster.notices : swarmParts.filter((part) => part.tool === 'jcode_notice')
+  const hasPreviousTurn = useAppStore((s) => !!sessionId && (s.sessionMessages[sessionId] ?? []).some((message) => message.info.role === 'assistant'))
+  const tasks = useTaskStore((s) => s.tasks)
   const projects = useWorkspaceStore((s) => s.projects)
   const codeProjects = useWorkspaceStore((s) => s.codeProjects)
   const activeCodeProjectId = useWorkspaceStore((s) => s.activeCodeProjectId)
@@ -68,7 +100,9 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
   const updateCodeProject = useWorkspaceStore((s) => s.updateCodeProject)
   const project = codeMode
     ? codeProjects.find((p) => p.id === activeCodeProjectId)
-    : projects.find((p) => p.path && workspaceDir && projectPathsEqual(p.path, workspaceDir))
+    : projects.find((p) => !!sessionId && (p.sessionId === sessionId || p.sessionIds?.includes(sessionId)))
+  const workspaceDir = project?.path ?? (codeMode ? codeDir : null)
+  const projectRuns = project ? tasks.filter((task) => task.runUntilComplete && (task.projectId === project.id || (!task.projectId && !!project.path && !!task.workspaceDir && projectPathsEqual(project.path, task.workspaceDir)))) : []
   const [editingInstructions, setEditingInstructions] = useState(false)
   const [draftInstructions, setDraftInstructions] = useState(project?.instructions || '')
   const [instructionFiles, setInstructionFiles] = useState<ProjectInstructionFile[]>([])
@@ -127,21 +161,23 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
   return (
     <aside data-project-properties-panel style={{ width }} className="relative h-full shrink-0 border-l border-border bg-surface text-text pt-0 overflow-auto">
       <ResizeHandle side="right" onDrag={(d) => onWidth(Math.min(Math.max(200, Math.floor(window.innerWidth * 0.45)), Math.max(200, width + d)))} />
-      <div className="h-12 px-3 flex items-center justify-between border-b border-border">
-        <div>
-          <div className="text-[11px] uppercase tracking-[.08em] font-semibold text-text-tertiary">Project</div>
-          <div className="text-[14px] font-semibold text-text truncate max-w-[210px]">{project?.name || 'Workspace'}</div>
+      <div className="min-h-12 py-1 px-3 flex items-center justify-between border-b border-border">
+        <div className="min-w-0">
+          <div className="text-xs uppercase tracking-[.08em] font-semibold text-text-secondary">Project</div>
+          <div className="text-base font-semibold text-text truncate max-w-[210px]">{project?.name || 'Workspace'}</div>
         </div>
-        <button onClick={onClose} className="h-7 w-7 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary" title="Close panel"><X size={16}/></button>
+        <button onClick={onClose} className="h-7 w-7 shrink-0 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary" title="Close panel"><X size={16}/></button>
       </div>
 
+      {project && <SwarmActivityPanel tasks={projectRuns} liveChat={liveChat} chatRosterLive={!!roster?.connected && !!roster.workers.length} workers={workers} attempts={attempts} notices={notices} hasPreviousTurn={hasPreviousTurn} />}
+      {project && <div className="px-3 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2"><span className="text-sm text-text-secondary">Swarm mode</span><select aria-label="Project swarm mode" className="max-w-full text-sm bg-surface-secondary border border-border rounded-md px-2 py-1" value={project.swarmMode ?? 'automatic'} onChange={(e) => { const swarmMode = e.target.value as 'automatic' | 'swarm'; if (codeMode) updateCodeProject(project.id, { swarmMode }); else updateProject(project.id, { swarmMode }) }}><option value="automatic">Automatic</option><option value="swarm">Request workers</option></select></div>}
       <section className="border-b border-border">
         <div className="px-3 py-2.5 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold text-text">
+            <div className="text-base font-semibold text-text">
               Instructions
               {(instructionFiles.find((file) => file.name === selectedInstructionFile)?.name || (project?.instructions?.trim() ? 'Orbito' : '')) && (
-                <span className="font-normal text-text-tertiary"> · {instructionFiles.find((file) => file.name === selectedInstructionFile)?.name || 'Orbito'}</span>
+                <span className="font-normal break-all text-sm text-text-secondary"> · {instructionFiles.find((file) => file.name === selectedInstructionFile)?.name || 'Orbito'}</span>
               )}
             </div>
 
@@ -163,7 +199,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
                 return (
                   <button
                     onClick={() => { setDraftInstructions(''); setEditingInstructions(true) }}
-                    className="text-left text-[11px] text-text-tertiary hover:text-text-secondary"
+                    className="text-left text-sm text-text-secondary hover:text-text"
                   >Add instructions to tailor JCode's responses.</button>
                 )
               }
@@ -172,7 +208,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
               return (
                 <button
                   onClick={() => { setDraftInstructions(instructionText); setEditingInstructions(true) }}
-                  className="block w-full truncate text-left text-[11px] text-text-tertiary hover:text-text-secondary"
+                  className="block w-full truncate text-left text-sm text-text-secondary hover:text-text"
                   title="Edit project instructions"
                 >{summary}</button>
               )
@@ -181,7 +217,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
         )}
         {editingInstructions && (
           <div className="px-3 pb-3">
-            <label className="mb-1 block text-[11px] text-text-tertiary">Instruction file</label>
+            <label className="mb-1 block text-sm text-text-secondary">Instruction file</label>
             <select
               value={selectedInstructionFile}
               onChange={(event) => {
@@ -190,7 +226,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
                 const selectedFile = instructionFiles.find((file) => file.name === nextName)
                 setDraftInstructions(selectedFile?.content ?? '')
               }}
-              className="mb-2 w-full rounded-lg border border-border bg-surface-secondary px-2.5 py-2 text-[12px] text-text"
+              className="mb-2 w-full rounded-lg border border-border bg-surface-secondary px-2.5 py-2 text-sm text-text"
             >
               {instructionFiles.map((file) => <option key={file.name} value={file.name}>{file.name}</option>)}
               {!instructionFiles.some((file) => file.name === selectedInstructionFile) && <option value={selectedInstructionFile}>{selectedInstructionFile} (new file)</option>}
@@ -200,17 +236,17 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
               value={draftInstructions}
               onChange={e => setDraftInstructions(e.target.value)}
               placeholder="Tell JCode how to work in this project..."
-              className="w-full min-h-[150px] max-h-[42vh] resize-y rounded-lg border border-border bg-surface-secondary p-2.5 text-[12px] leading-[1.55] text-text outline-none focus:border-accent"
+              className="w-full min-h-[150px] max-h-[42vh] resize-y rounded-lg border border-border bg-surface-secondary p-2.5 text-sm leading-[1.55] text-text outline-none focus:border-accent"
             />
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="text-[10px] text-text-tertiary">{draftInstructions.length.toLocaleString()} characters</span>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-text-secondary">{draftInstructions.length.toLocaleString()} characters</span>
               <div className="flex justify-end gap-2">
-                <button onClick={() => setEditingInstructions(false)} className="rounded-lg px-3 py-1.5 text-[12px] text-text-secondary hover:bg-surface-hover">Cancel</button>
-                <button onClick={saveInstructions} className="rounded-lg bg-accent px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">Save</button>
+                <button onClick={() => setEditingInstructions(false)} className="rounded-lg px-3 py-1.5 text-sm text-text-secondary hover:bg-surface-hover">Cancel</button>
+                <button onClick={saveInstructions} className="rounded-lg bg-accent px-3 py-1.5 text-sm font-semibold text-white hover:opacity-90">Save</button>
               </div>
             </div>
             {instructionFiles.length > 1 && (
-              <p className="mt-2 text-[10px] leading-[1.45] text-amber-600">
+              <p className="mt-2 text-xs leading-[1.45] text-amber-600">
                 Multiple instruction files are active together. Review them for conflicting rules.
               </p>
             )}
@@ -220,10 +256,10 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
 
       <section className="border-b border-border">
         <div className="px-3 py-2.5">
-          <div className="text-[13px] font-semibold text-text">Memory</div>
-          <div className="mt-1 text-[11px] text-text-tertiary">Project memory</div>
+          <div className="text-base font-semibold text-text">Memory</div>
+          <div className="mt-1 text-sm text-text-secondary">Project memory</div>
         </div>
-        <div className="px-3 pb-3 text-[12px] leading-[1.55] text-text-secondary">
+        <div className="px-3 pb-3 text-sm leading-[1.55] text-text-secondary">
           JCode manages persistent memory for its sessions. Use /memory in chat to inspect or change memory behavior.
         </div>
       </section>
@@ -231,8 +267,8 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
       <section className="border-b border-border">
         <div className="px-3 py-2.5 flex items-center justify-between">
           <div>
-            <div className="text-[13px] font-semibold text-text">Context</div>
-            <div className="mt-1 text-[11px] text-text-tertiary">Files and folders available to JCode</div>
+            <div className="text-base font-semibold text-text">Context</div>
+            <div className="mt-1 text-sm text-text-secondary">Files and folders available to JCode</div>
           </div>
           <button
             onClick={async () => {
@@ -242,14 +278,14 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
                 else useAppStore.getState().setWorkspaceDir(selected)
               }
             }}
-            className="h-7 w-7 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary"
+            className="h-7 w-7 shrink-0 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary"
             title="Add context folder"
           ><Plus size={15}/></button>
         </div>
         <div className="px-3 pb-3">
           <div className="rounded-lg border border-border bg-surface-secondary px-2.5 py-2 flex items-center gap-2">
-            <FolderKanban size={15} className="text-text-tertiary"/>
-            <span className="text-[11px] truncate text-text-secondary">{project?.path || workspaceDir || 'No project folder selected'}</span>
+            <FolderKanban size={15} className="text-text-secondary"/>
+            <span className="text-sm truncate text-text-secondary">{project?.path || workspaceDir || 'No project folder selected'}</span>
           </div>
         </div>
       </section>
@@ -257,10 +293,10 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
       <section>
         <div className="px-5 py-4 flex items-center justify-between">
           <div>
-            <div className="text-[13px] font-semibold text-text">Scheduled</div>
-            <div className="mt-1 text-[11px] text-text-tertiary">Recurring tasks for this project</div>
+            <div className="text-base font-semibold text-text">Scheduled</div>
+            <div className="mt-1 text-sm text-text-secondary">Recurring tasks for this project</div>
           </div>
-          <button onClick={onAddScheduled} className="h-7 w-7 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary" title="Add scheduled task"><Plus size={15}/></button>
+          <button onClick={onAddScheduled} className="h-7 w-7 shrink-0 rounded-md hover:bg-surface-hover grid place-items-center text-text-secondary" title="Add scheduled task"><Plus size={15}/></button>
         </div>
       </section>
     </aside>
@@ -268,6 +304,16 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
 }
 
 function App() {
+  // Apply typography without re-rendering the workspace on each slider step.
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    applyTypography(root, useAppStore.getState())
+    return useAppStore.subscribe((next, previous) => {
+      if (next.textSize !== previous.textSize || next.textOverrides !== previous.textOverrides) {
+        applyTypography(root, next)
+      }
+    })
+  }, [])
   const theme = useAppStore((s) => s.theme)
   const colorScheme = useAppStore((s) => s.colorScheme)
   const createSession = useAppStore((s) => s.createSession)
@@ -276,7 +322,7 @@ function App() {
   const workspaceDir = useAppStore((s) => s.workspaceDir)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const activeCodeProjectId = useWorkspaceStore((s) => s.activeCodeProjectId)
-  const activeSessionMessageCount = useAppStore((s) => activeSessionId ? (s.sessionMessages[activeSessionId]?.length ?? 0) : 0)
+  const activeCoworkProject = useWorkspaceStore((s) => !!activeSessionId && s.projects.some((p) => p.sessionId === activeSessionId || p.sessionIds?.includes(activeSessionId)))
   const [page, setPage] = useState<Page>('chat')
   const [selectedProject, setSelectedProject] = useState<CoworkProject | null>(null)
   const [queuedProjectPrompt, setQueuedProjectPrompt] = useState<{ id: string; text: string } | null>(null)
@@ -284,6 +330,7 @@ function App() {
     setQueuedProjectPrompt((current) => current?.id === id ? null : current)
   }, [])
   const [showSettings, setShowSettings] = useState(false)
+  const [settingsInitialTab, setSettingsInitialTab] = useState('provider')
   const [leftWidth, setLeftWidth] = useState(() => Number(localStorage.getItem('cowork-left-width')) || 200)
   const [rightWidth, setRightWidth] = useState(() => {
     const saved = Number(localStorage.getItem('cowork-right-width')) || 280
@@ -294,6 +341,15 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('cowork-sidebar-open') !== 'false')
   const [codeMode, setCodeMode] = useState(() => localStorage.getItem('cowork-code-mode') === 'true')
   const [hasVisitedCode, setHasVisitedCode] = useState(() => localStorage.getItem('cowork-code-mode') === 'true')
+  const [viewport, setViewport] = useState(window.innerWidth)
+  useEffect(() => {
+    const resize = () => setViewport(window.innerWidth)
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [])
+  const left = sidebarOpen ? Math.min(300, Math.max(176, leftWidth)) : 0
+  const available = viewport - left - 420
+  const panelWidth = Math.min(rightWidth, Math.floor(viewport * .45), available)
   const [pageHistory, setPageHistory] = useState<Page[]>(['chat'])
   const [historyIndex, setHistoryIndex] = useState(0)
 
@@ -316,12 +372,26 @@ function App() {
   useEffect(() => { localStorage.setItem('cowork-code-mode', String(codeMode)) }, [codeMode])
 
   useTaskScheduler()
+  const [draft,setDraft]=useState<{projectId?:string;when:string;text:string}>()
+  const [operations,setOperations]=useState<'search'|'inbox'|null>(null)
+  useEffect(()=>{
+    const open=()=>setOperations('inbox')
+    const workflow=(e:Event)=>{setDraft((e as CustomEvent).detail);open()}
+    window.addEventListener('orbito:workflow',workflow)
+    const search=(e:KeyboardEvent)=>{
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setOperations('search')}
+    }
+    window.addEventListener('orbito:operations',open)
+    window.addEventListener('keydown',search)
+    return ()=>{window.removeEventListener('orbito:workflow',workflow);window.removeEventListener('orbito:operations',open);window.removeEventListener('keydown',search)}
+  },[])
 
   useEffect(() => {
     const exportPerformanceLog = (event: KeyboardEvent) => {
       if (!(event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'd')) return
       event.preventDefault()
       try {
+        flush()
         const entries = localStorage.getItem('cowork-performance-diagnostics') || '[]'
         const blob = new Blob([JSON.stringify({
           exportedAt: new Date().toISOString(),
@@ -344,7 +414,11 @@ function App() {
   }, [])
 
   useEffect(() => {
-    const openSettings = () => setShowSettings(true)
+    const openSettings = (event: Event) => {
+      const requestedTab = (event as CustomEvent<string>).detail
+      setSettingsInitialTab(requestedTab === 'voice' ? 'voice' : 'provider')
+      setShowSettings(true)
+    }
     window.addEventListener('orbito:open-settings', openSettings)
     return () => window.removeEventListener('orbito:open-settings', openSettings)
   }, [])
@@ -367,7 +441,9 @@ function App() {
     // discovery. MCP, skills and JCode status are useful background work, but
     // must not compete with the first chat paint and SQLite hydration.
     let backgroundStartup: number | undefined
+    let disposed = false
     const scheduleBackgroundDiscovery = () => {
+      if (disposed) return
       // Start optional native discovery only after SQLite/session hydration has
       // finished; a fixed delay from app mount can overlap a slow cold startup.
       backgroundStartup = window.setTimeout(() => {
@@ -427,11 +503,11 @@ function App() {
       const hydrationStartedAt = startPerformanceTimer()
       await useAppStore.getState().loadFromDb()
       // Restore OS-protected provider secrets only after persisted store state is hydrated.
-      await Promise.allSettled([
+      const secretsReady = Promise.allSettled([
         useAppStore.getState().hydrateProviderSecrets(),
         useWebSearchStore.getState().hydrateProviderSecrets(),
       ])
-      recordPerformance('startup.store-hydration.complete', { durationMs: elapsedPerformanceMs(hydrationStartedAt) })
+      void secretsReady.then(() => recordPerformance('startup.store-hydration.complete', { durationMs: elapsedPerformanceMs(hydrationStartedAt) }))
       // If the persisted active project pointed to a session that no longer
       // exists in SQLite, reconcile it by creating one fresh session for that
       // project after the database is ready.
@@ -443,6 +519,12 @@ function App() {
         activateCodeProject(activeCodeProject)
       }
       const state = useAppStore.getState()
+      const codeMessagesStartedAt = startPerformanceTimer()
+      const codeHistory = state.codeActiveSessionId ? state.loadMessages(state.codeActiveSessionId).then(() => {
+        recordPerformance('startup.active-code-history.complete', { durationMs: elapsedPerformanceMs(codeMessagesStartedAt), messageCount: useAppStore.getState().sessionMessages[state.codeActiveSessionId!]?.length ?? 0 })
+      }) : undefined
+      // Attach a rejection handler immediately while Cowork history is loading.
+      void codeHistory?.catch(() => {})
       if (state.activeSessionId) {
         const activeMessagesStartedAt = startPerformanceTimer()
         await state.loadMessages(state.activeSessionId)
@@ -450,11 +532,8 @@ function App() {
       }
       // Code sessions are independent of Cowork selection and must hydrate after
       // SQLite is initialized, even if CodeWorkspace mounted before startup finished.
-      if (state.codeActiveSessionId) {
-        const codeMessagesStartedAt = startPerformanceTimer()
-        await state.loadMessages(state.codeActiveSessionId)
-        recordPerformance('startup.active-code-history.complete', { durationMs: elapsedPerformanceMs(codeMessagesStartedAt), messageCount: useAppStore.getState().sessionMessages[state.codeActiveSessionId]?.length ?? 0 })
-      }
+      await codeHistory
+      await secretsReady
       recordPerformance('startup.hydration.complete', { durationMs: elapsedPerformanceMs(startupStartedAt) })
       scheduleBackgroundDiscovery()
     }).catch((error) => {
@@ -463,29 +542,36 @@ function App() {
       scheduleBackgroundDiscovery()
     })
 
-    return () => { if (backgroundStartup !== undefined) window.clearTimeout(backgroundStartup); window.cancelAnimationFrame(firstFrame) }
+    return () => { disposed = true; if (backgroundStartup !== undefined) window.clearTimeout(backgroundStartup); window.cancelAnimationFrame(firstFrame) }
   }, [])
 
   const newTask = () => {
-    const state = useAppStore.getState()
-    const currentId = state.activeSessionId
-    // Do not persist a blank task. Create a session only when the first prompt is sent.
-    if (currentId && (state.sessionMessages[currentId]?.length ?? 0) === 0) {
-      state.deleteSession(currentId)
-    }
+    // New chat should always return to the chat composer, even when Settings
+    // was opened from a voice control and is still covering the main view.
+    setShowSettings(false)
+    setSettingsInitialTab('provider')
+
+    // A missing message list can mean a pending or failed database read.
     setActiveSession(null)
+    setQueuedProjectPrompt(null)
+    setSelectedProject(null)
     // A global New chat must not inherit a previously opened folder as JCode's
     // working directory. Project-specific chats set this explicitly in their
     // project action handlers.
     setWorkspaceDir(null)
+    setCodeMode(false)
     navigateToPage('chat')
   }
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-bg text-text">
+      {operations&&<Suspense fallback={null}><Operations draft={draft} close={()=>{setDraft(undefined);setOperations(null)}} search={operations==='search'} initial={codeMode?activeCodeProjectId??undefined:page==='project-detail' ? selectedProject?.id : useWorkspaceStore.getState().projects.find(p=>activeSessionId&&(p.sessionId===activeSessionId||p.sessionIds?.includes(activeSessionId)))?.id}/></Suspense>}
       <OrbitoTitleBar
         onToggleSidebar={() => setSidebarOpen((open) => !open)}
-        onToggleRightPanel={() => setRightOpen((open) => !open)}
+        onToggleRightPanel={() => {
+          if (available < 200) { setSidebarOpen(false); setRightOpen(true) }
+          else setRightOpen((open) => !open)
+        }}
         onBack={() => {
           if (historyIndex <= 0) return
           const next = historyIndex - 1
@@ -500,7 +586,7 @@ function App() {
         }}
       />
       <div className="h-full flex">
-        <LeftNav width={sidebarOpen ? leftWidth : 0} onWidth={setLeftWidth} page={page} onPage={navigateToPage} onNew={newTask} onSettings={() => setShowSettings(true)} codeMode={codeMode} onCode={() => { setHasVisitedCode(true); setCodeMode(true); setPage('chat') }} onCowork={() => { setCodeMode(false); setPage('chat') }} />
+        <LeftNav width={left} onWidth={setLeftWidth} page={page} onPage={navigateToPage} onNew={newTask} onSettings={() => setShowSettings(true)} codeMode={codeMode} onCode={() => { setHasVisitedCode(true); setCodeMode(true); setPage('chat') }} onCowork={() => { setCodeMode(false); setPage('chat') }} />
         <main className="relative min-w-0 flex-1 pt-11 flex flex-col bg-bg">
           
           <div className="min-h-0 flex-1 flex">
@@ -547,6 +633,7 @@ function App() {
                   if (project.path) setWorkspaceDir(project.path)
                   setActiveSession(sessionId)
                   setQueuedProjectPrompt(null)
+                  setRightOpen(true)
                   navigateToPage('chat')
                 }}
               /></Suspense>}
@@ -559,12 +646,16 @@ function App() {
                   if (selectedProject.path) setWorkspaceDir(selectedProject.path)
                   setActiveSession(sessionId)
                   setQueuedProjectPrompt({ id: `${Date.now()}-${sessionId}`, text: prompt })
+                  setRightOpen(true)
                   navigateToPage('chat')
                 }}
                 onOpenSession={(sessionId) => {
+                  const project = useWorkspaceStore.getState().projects.find((item) => item.id === selectedProject.id)
+                  if (project) useWorkspaceStore.getState().updateProject(project.id, { sessionId, sessionIds: [...new Set([...(project.sessionIds || []), ...(project.sessionId ? [project.sessionId] : []), sessionId])] })
                   if (selectedProject.path) setWorkspaceDir(selectedProject.path)
                   setActiveSession(sessionId)
                   void useAppStore.getState().loadMessages(sessionId)
+                  setRightOpen(true)
                   navigateToPage('chat')
                 }}
                 onOpenScheduled={() => navigateToPage('tasks')}
@@ -585,16 +676,16 @@ function App() {
                 navigateToPage('chat')
               }} /></Suspense>}
             </div>
-            {page === 'chat' && rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && !!activeSessionId && activeSessionMessageCount > 0)) && <RightPanel width={rightWidth} onWidth={setRightWidth} onClose={() => setRightOpen(false)} onAddScheduled={() => navigateToPage('tasks')} codeMode={codeMode} />}
+            {page === 'chat' && panelWidth >= 200 && rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && activeCoworkProject)) && <RightPanel width={panelWidth} onWidth={setRightWidth} onClose={() => setRightOpen(false)} onAddScheduled={() => navigateToPage('tasks')} codeMode={codeMode} />}
           </div>
         </main>
       </div>
-      {page === 'chat' && !rightOpen && ((codeMode && !!activeCodeProjectId) || (!codeMode && !!activeSessionId && activeSessionMessageCount > 0)) && (
-        <button onClick={() => setRightOpen(true)} className="fixed right-4 top-14 z-40 h-9 w-9 rounded-lg border border-border bg-surface shadow-sm grid place-items-center text-text-secondary"><ChevronRight size={16}/></button>
+      {page === 'chat' && (!rightOpen || available < 200) && ((codeMode && !!activeCodeProjectId) || (!codeMode && activeCoworkProject)) && (
+        <button aria-label="Show project panel" onClick={() => { if (available < 200) setSidebarOpen(false); setRightOpen(true) }} className="fixed right-4 top-14 z-40 h-9 w-9 rounded-lg border border-border bg-surface shadow-sm grid place-items-center text-text-secondary"><ChevronRight size={16}/></button>
       )}
       {showSettings && (
         <Suspense fallback={null}>
-          <SettingsModal open initialTab="provider" onClose={() => setShowSettings(false)} />
+          <SettingsModal open initialTab={settingsInitialTab} onClose={() => setShowSettings(false)} />
         </Suspense>
       )}
     </div>

@@ -11,6 +11,9 @@ import {
   normalizeKokoroSpeakerId,
   type KokoroSpeakerId,
 } from '../config/kokoroVoices'
+
+import type { TextSize, TextOverrides } from '../config/typography'
+
 // Coalesce rapid persist writes (notably streaming token updates) into one
 // localStorage write every 500 ms. SQLite remains authoritative for messages.
 let persistWriteTimer: ReturnType<typeof setTimeout> | undefined
@@ -53,6 +56,7 @@ interface AppState {
     parts: MessagePart[]
     isStreaming: boolean
     info?: MessageInfo
+    edit?: { originalId: string; replacement: KiloMessage }
   }>
 
   // Provider �?now dynamic (any OpenCode provider ID)
@@ -62,6 +66,10 @@ interface AppState {
   customProviders: ProviderInfo[]
 
   // UI
+  textSize: TextSize
+  textOverrides: TextOverrides
+  setTextLevel: (key: keyof TextOverrides, value: number) => void
+  setTextSize: (size: TextSize) => void
   theme: 'light' | 'dark'
   colorScheme: string
   locale: string
@@ -74,6 +82,7 @@ interface AppState {
   codeSessionIds: string[]
   fileTreeVersion: number
   kokoroSpeakerId: KokoroSpeakerId
+  handsfreeEnabled: boolean
 
   // Skill mirror config
   githubMirror: string
@@ -88,24 +97,28 @@ interface AppState {
 
   // Actions - Sessions
   createSession: () => string
-  createCodeSession: () => string
+  createReportSession: (name:string, projectId?:string)=>Promise<string>
+  createCodeSession: (projectId?: string | null) => string
   deleteSession: (id: string) => void
   deleteMessage: (sessionId: string, messageId: string) => void
   deleteMessagesFrom: (sessionId: string, messageId: string) => void
   setActiveSession: (id: string | null) => void
   updateSessionTitle: (id: string, title: string) => void
-  setSessionPiId: (id: string, piId: string) => void
+  setSessionPiId: (id: string, piId: string | undefined) => void
   clearSessions: () => void
 
   // Actions - Messages
-  addMessage: (sessionId: string, message: KiloMessage) => void
+  addMessage: (sessionId: string, message: KiloMessage) => Promise<boolean>
 
   // Actions - Streaming
-  startStreaming: (sessionId: string, messageID: string) => void
+  startStreaming: (sessionId: string, messageID: string, edit?: { originalId: string; replacement: KiloMessage }) => void
   updateStreamingPart: (sessionId: string, partID: string, part: MessagePart) => void
   appendStreamingDelta: (sessionId: string, partID: string, delta: string) => void
+  chatErrors: Record<string, string | null>
+  setChatError: (id: string, error: string | null) => void
+  discardStream: (sessionId: string) => void
   finishStreaming: (sessionId: string) => void
-  commitStreamingMessage: (sessionId: string, message: KiloMessage) => void
+  commitStreamingMessage: (sessionId: string, message: KiloMessage) => Promise<boolean>
 
   // Actions - Provider
   setActiveProvider: (id: string) => void
@@ -132,6 +145,7 @@ interface AppState {
   markCodeSession: (id: string) => void
   incrementFileTreeVersion: () => void
   setKokoroSpeakerId: (speakerId: KokoroSpeakerId) => void
+  setHandsfreeEnabled: (enabled: boolean) => void
 
   // Actions - Companion
   setCompanion: (companion: Companion | null) => void
@@ -156,7 +170,8 @@ const messageLoadsInFlight = new Map<string, Promise<void>>()
 const loadedMessageSessions = new Set<string>()
 
 export const useAppStore = create<AppState>()(
-  persist(
+  // Streaming and history are transient. Bypass JSON persistence for token updates.
+  (transientSet, read, api) => persist<AppState, [], [], Partial<AppState>>(
     (set, get) => ({
       sessions: [],
       activeSessionId: null,
@@ -168,6 +183,12 @@ export const useAppStore = create<AppState>()(
       providerList: [],
       customProviders: [],
 
+      textSize: 'default',
+      textOverrides: {},
+      setTextLevel: (key, value) => set(state => ({
+        textOverrides: { ...state.textOverrides, [key]: value },
+      })),
+      setTextSize: (textSize) => set({ textSize, textOverrides: {} }),
       theme: 'light',
       colorScheme: DEFAULT_COLOR_SCHEME,
       locale: i18n.language?.startsWith('zh') ? 'zh' : 'en',
@@ -180,7 +201,8 @@ export const useAppStore = create<AppState>()(
       codeSessionIds: [],
       fileTreeVersion: 0,
       kokoroSpeakerId: DEFAULT_KOKORO_SPEAKER_ID,
-      githubMirror: 'https://mirror.ghproxy.com/https://github.com/',
+      handsfreeEnabled: false,
+      githubMirror: '',
       npmRegistryMirror: 'https://registry.npmmirror.com',
       companion: null,
 
@@ -236,14 +258,24 @@ export const useAppStore = create<AppState>()(
         const load = (async () => {
           try {
             const messages = await db.getMessages(sessionId)
+            if (get().chatErrors[sessionId]?.startsWith('Could not load chat history')) get().setChatError(sessionId, null)
+            if (!messageLoadsInFlight.has(sessionId)) return
             const currentMessages = get().sessionMessages[sessionId]
-            if (currentMessages === initialMessages) {
-              set((state) => ({
-                sessionMessages: { ...state.sessionMessages, [sessionId]: messages },
-              }))
-            }
+            if (currentMessages !== initialMessages && !currentMessages) return
+            // Preserve all local messages, including prompts already in memory when
+            // the read began but not yet committed to SQLite. A stale snapshot must
+            // never remove the first prompt of a new conversation.
+            if (initialMessages?.some((message, index) => currentMessages?.[index] !== message)) return
+            const local = currentMessages ?? []
+            const byId = new Map(messages.map((message) => [message.info.id, message]))
+            for (const message of local) byId.set(message.info.id, message)
+            const merged = [...byId.values()].sort((a, b) => a.info.time.created - b.info.time.created)
+            transientSet((state) => ({
+              sessionMessages: { ...state.sessionMessages, [sessionId]: merged },
+            }))
             loadedMessageSessions.add(sessionId)
           } catch (err) {
+            get().setChatError(sessionId, 'Could not load chat history. Reopen this chat to retry.')
             console.warn('[appStore] loadMessages failed:', err)
           } finally {
             messageLoadsInFlight.delete(sessionId)
@@ -264,24 +296,31 @@ export const useAppStore = create<AppState>()(
           activeSessionId: id,
           sessionMessages: { ...state.sessionMessages, [id]: [] },
         }))
-        // Persist the conversation-to-project relationship for every chat created
-        // while a Cowork project folder is active, not only the first chat.
-        const activeWorkspaceDir = get().workspaceDir
-        if (activeWorkspaceDir) {
-          const normalizePath = (value: string) => value.split(String.fromCharCode(92)).join('/').replace(/\/+$/, '').toLowerCase()
-          const project = useWorkspaceStore.getState().projects.find(
-            (item) => item.path && normalizePath(item.path) === normalizePath(activeWorkspaceDir),
-          )
-          if (project) {
-            const sessionIds = [...new Set([...(project.sessionIds || []), ...(project.sessionId ? [project.sessionId] : []), id])]
-            useWorkspaceStore.getState().updateProject(project.id, { sessionId: project.sessionId || id, sessionIds })
-          }
-        }
         db.createSession(id, 'New Chat').catch(console.warn)
         return id
       },
 
-      createCodeSession: () => {
+      createReportSession: async (name,projectId) => {
+        const id=generateId()
+        const now=Date.now()
+        const workspace=useWorkspaceStore.getState()
+        const code=workspace.codeProjects.some(p=>p.id===projectId)
+        const project=workspace.projects.find(p=>p.id===projectId)
+        const session:Session=enrichSession({id,title:name,model:'',createdAt:now,updatedAt:now})
+        await db.createSession(id,name)
+        set(state=>({
+          sessions:[...state.sessions,session],
+          codeSessionIds:code?[...state.codeSessionIds,id]:state.codeSessionIds,
+          sessionMessages:{...state.sessionMessages,[id]:[]},
+        }))
+        if(project){
+          const latest=useWorkspaceStore.getState().projects.find(p=>p.id===projectId)
+          if(latest) workspace.updateProject(project.id,{sessionIds:[...(latest.sessionIds??[]),id]})
+        }
+        return id
+      },
+
+      createCodeSession: (projectId = null) => {
         const id = generateId()
         const now = Date.now()
         const session: Session = enrichSession({ id, title: 'New Chat', model: '', createdAt: now, updatedAt: now })
@@ -291,20 +330,22 @@ export const useAppStore = create<AppState>()(
           codeSessionIds: state.codeSessionIds.includes(id) ? state.codeSessionIds : [...state.codeSessionIds, id],
           sessionMessages: { ...state.sessionMessages, [id]: [] },
         }))
-        // Keep the active project's durable session link synchronized even when
-        // ChatView has to create a session itself (e.g. after clearing history).
+        // A fresh chat has no project context. Project activation passes an
+        // explicit project ID so that flow can intentionally create its chat.
         const workspace = useWorkspaceStore.getState()
-        const activeProject = workspace.codeProjects.find(
-          (project) => project.id === workspace.activeCodeProjectId,
-        )
-        if (activeProject && !activeProject.sessionId) {
-          workspace.updateCodeProject(activeProject.id, { sessionId: id })
-        }
+        workspace.setActiveCodeProject(projectId)
+        const project = projectId
+          ? workspace.codeProjects.find((item) => item.id === projectId)
+          : undefined
+        set({ codeWorkspaceDir: project?.path ?? null })
+        if (project) workspace.updateCodeProject(project.id, { sessionId: id })
         db.createSession(id, 'New Chat').catch(console.warn)
         return id
       },
 
       deleteSession: (id) => {
+        loadedMessageSessions.delete(id)
+        messageLoadsInFlight.delete(id)
         const state = get()
         const piId = state.sessions.find((session) => session.id === id)?.piId
         // A Code project must never keep pointing at a conversation that was
@@ -316,6 +357,14 @@ export const useAppStore = create<AppState>()(
           if (project.sessionId === id) {
             workspace.updateCodeProject(project.id, { sessionId: undefined })
           }
+        }
+        for (const project of workspace.projects) {
+          if (project.sessionId !== id && !project.sessionIds?.includes(id)) continue
+          const sessionIds = (project.sessionIds ?? []).filter((sessionId) => sessionId !== id)
+          workspace.updateProject(project.id, {
+            sessionIds,
+            sessionId: project.sessionId === id ? sessionIds[sessionIds.length - 1] : project.sessionId,
+          })
         }
         const remainingSessions = state.sessions.filter((session) => session.id !== id)
         const nextCoworkSession = remainingSessions.find((session) => !codeSessionIds.has(session.id))
@@ -333,6 +382,9 @@ export const useAppStore = create<AppState>()(
             Object.entries(state.streamingMessage).filter(([k]) => k !== id)
           ),
         })
+        if (state.activeSessionId === id && nextCoworkSession && !state.sessionMessages[nextCoworkSession.id]) {
+          void get().loadMessages(nextCoworkSession.id)
+        }
         db.deleteSession(id).catch(console.warn)
         // Also delete the session file from disk (pi-server)
         if (piId) {
@@ -391,10 +443,12 @@ export const useAppStore = create<AppState>()(
               : session,
           ),
         }))
-        db.updateSession(id, { pi_id: piId }).catch(console.warn)
+        db.updateSession(id, { pi_id: piId ?? null }).catch(console.warn)
       },
 
       clearSessions: () => {
+        loadedMessageSessions.clear()
+        messageLoadsInFlight.clear()
         const sessions = get().sessions.map(({ id, piId }) => ({ id, piId }))
         const workspace = useWorkspaceStore.getState()
         for (const project of workspace.projects) {
@@ -430,26 +484,29 @@ export const useAppStore = create<AppState>()(
             [sessionId]: [...(state.sessionMessages[sessionId] || []), message],
           },
         }))
-        db.saveMessage(
+        return db.saveMessage(
           message.info.id,
           sessionId,
           message.info.role,
           message.parts,
           message.info as unknown as Record<string, unknown>,
-        ).catch(console.warn)
+        ).then(() => true, (error) => {
+          console.warn('[appStore] prompt save failed:', error)
+          return false
+        })
       },
 
-      startStreaming: (sessionId, messageID) => {
-        set((state) => ({
+      startStreaming: (sessionId, messageID, edit) => {
+        transientSet((state) => ({
           streamingMessage: {
             ...state.streamingMessage,
-            [sessionId]: { messageID, parts: [], isStreaming: true },
+            [sessionId]: { messageID, parts: [], isStreaming: true, edit },
           },
         }))
       },
 
       updateStreamingPart: (sessionId, partID, part) => {
-        set((state) => {
+        transientSet((state) => {
           const streaming = state.streamingMessage[sessionId]
           if (!streaming) return state
 
@@ -483,7 +540,7 @@ export const useAppStore = create<AppState>()(
       },
 
       appendStreamingDelta: (sessionId, partID, delta) => {
-        set((state) => {
+        transientSet((state) => {
           const streaming = state.streamingMessage[sessionId]
           if (!streaming) return state
 
@@ -516,6 +573,14 @@ export const useAppStore = create<AppState>()(
           }
         })
       },
+
+      chatErrors: {},
+      setChatError: (id, error) => transientSet((state) => ({ chatErrors: { ...state.chatErrors, [id]: error } })),
+      discardStream: (sessionId) => transientSet((state) => {
+        const streamingMessage = { ...state.streamingMessage }
+        delete streamingMessage[sessionId]
+        return { streamingMessage }
+      }),
 
       finishStreaming: (sessionId) => {
         const state = get()
@@ -573,13 +638,17 @@ export const useAppStore = create<AppState>()(
             streamingMessage: updatedStreaming,
           }
         })
-        db.saveMessage(
+        return db.saveMessage(
           message.info.id,
           sessionId,
           message.info.role,
           message.parts,
           message.info as unknown as Record<string, unknown>,
-        ).catch(console.warn)
+        ).then(() => true, (error) => {
+          console.warn('[appStore] assistant response save failed:', error)
+          get().setChatError(sessionId, 'The answer is on screen but could not be saved to chat history. Copy it before closing this chat.')
+          return false
+        })
       },
 
       // ---- Provider actions ----
@@ -674,6 +743,7 @@ export const useAppStore = create<AppState>()(
       setKokoroSpeakerId: (speakerId) => set({
         kokoroSpeakerId: normalizeKokoroSpeakerId(speakerId),
       }),
+      setHandsfreeEnabled: (enabled) => set({ handsfreeEnabled: enabled }),
 
       // ---- Companion actions ----
 
@@ -687,6 +757,8 @@ export const useAppStore = create<AppState>()(
         activeProvider: state.activeProvider,
         providerConfigs: redactProviderConfigs(state.providerConfigs),
         customProviders: state.customProviders,
+        textSize: state.textSize,
+        textOverrides: state.textOverrides,
         theme: state.theme,
         colorScheme: state.colorScheme,
         locale: state.locale,
@@ -699,8 +771,9 @@ export const useAppStore = create<AppState>()(
         githubMirror: state.githubMirror,
         npmRegistryMirror: state.npmRegistryMirror,
         kokoroSpeakerId: state.kokoroSpeakerId,
+        handsfreeEnabled: state.handsfreeEnabled,
       }),
-      version: 6,
+      version: 7,
       migrate: (persistedState, version) => {
         let nextState = persistedState as any
         if (version < 4) {
@@ -724,8 +797,16 @@ export const useAppStore = create<AppState>()(
             kokoroSpeakerId: normalizeKokoroSpeakerId(nextState.kokoroSpeakerId),
           }
         }
+        if (version < 7) {
+          // Older builds defaulted to a Chinese voice; move those users to British male George.
+          const previousSpeaker = normalizeKokoroSpeakerId(nextState.kokoroSpeakerId)
+          nextState = {
+            ...nextState,
+            kokoroSpeakerId: previousSpeaker >= 45 ? DEFAULT_KOKORO_SPEAKER_ID : previousSpeaker,
+          }
+        }
         return nextState
       },
     },
-  ),
+  )(transientSet, read, api),
 )

@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useTranslation } from 'react-i18next'
-import { Brain, Sparkles, Wrench, Activity, ChevronDown, Clock, AlertCircle } from 'lucide-react'
+import { Sparkles, ChevronDown, AlertCircle } from 'lucide-react'
 import { ToolPartView } from '../parts'
 import type { MessagePart, ToolPart } from '../../../types'
 
@@ -9,14 +8,31 @@ interface StackBlockProps {
   isStreaming: boolean
 }
 
+// Collapse only adjacent, identical wait failures. Preserve each raw ACP call
+// in history and keep the total activity count accurate.
+function activityRows(parts: MessagePart[]) {
+  const rows: { part: MessagePart; count: number; key?: string }[] = []
+  for (const part of parts) {
+    const error = part.type === 'tool' && part.state.status === 'error' ? part.state.error : undefined
+    const key = part.type === 'tool' && typeof error === 'string' &&
+      /^(?:Error: )?(?:Task not found: await-session_|task_id is required for wait action)/i.test(error.trim())
+      ? part.tool + ':' + error.trim() : undefined
+    const last = rows[rows.length - 1]
+    if (key && last?.key === key) last.count++
+    else rows.push({ part, count: 1, key })
+  }
+  return rows
+}
+
 export function StackBlock({ parts, isStreaming }: StackBlockProps) {
-  const { t } = useTranslation()
-  const [expanded, setExpanded] = useState(false)
+  const [view, setView] = useState<'closed' | 'all' | 'errors'>('closed')
+  const expanded = view !== 'closed'
   const [elapsed, setElapsed] = useState(0)
 
   const toolParts = parts.filter((p): p is ToolPart => p.type === 'tool')
-  const hasRunningTool = toolParts.some(p => (p.state as any)?.status === 'running')
-  const hasFailedTool = toolParts.some(p => (p.state as any)?.error)
+  const hasRunningTool = toolParts.some(p => p.state.status === 'running')
+  const failedCount = toolParts.filter(p => p.state.status === 'error').length
+  const errorsOnly = view === 'errors' && failedCount > 0
   const toolCount = toolParts.length
 
   useEffect(() => {
@@ -29,7 +45,7 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
     return () => clearInterval(interval)
   }, [isStreaming])
 
-  const handleToggle = () => setExpanded(v => !v)
+  const handleToggle = () => setView(expanded ? 'closed' : 'all')
 
   if (parts.length === 0) return null
 
@@ -68,60 +84,40 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
         ? 'border-[var(--color-accent)]/30 bg-[var(--color-accent-subtle)]/20 shadow-sm'
         : 'border-[var(--color-border)] bg-[var(--color-surface-secondary)]/40 hover:border-[var(--color-accent)]/20'
     }`}>
-      <button
-        onClick={handleToggle}
-        className="w-full flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--color-surface-secondary)]/60"
-      >
-        <div className={`p-1.5 rounded-lg transition-all ${
-          isStreaming
-            ? 'bg-[var(--color-accent)] text-white'
-            : 'bg-[var(--color-surface-tertiary)] text-[var(--color-text-tertiary)]'
-        }`}>
-          {isStreaming
-            ? <Sparkles size={14} className="animate-spin-slow" />
-            : <Brain size={14} />
-          }
-        </div>
-
-        <div className="flex-1 min-w-0 flex items-center gap-2">
-          <span className={`text-[11px] font-bold uppercase tracking-[0.2em] ${
-            isStreaming ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-tertiary)]'
-          }`}>
-            {toolCount > 0 ? 'Activity' : t('chat.parts.thoughtProcess')}
-          </span>
-
-          {isStreaming && (
-            <span className="flex items-center gap-1 text-[10px] text-[var(--color-text-tertiary)] font-mono">
-              <Clock size={10} />{elapsed}s
-            </span>
-          )}
-
-          {toolCount > 0 && (
-            <span className="flex items-center gap-1 text-[10px] text-[var(--color-text-quaternary)]">
-              <Wrench size={10} />{toolCount}
-            </span>
-          )}
-
+      <div className="flex items-center gap-2 px-3">
+        <button
+          type="button"
+          onClick={handleToggle}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-2.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+        >
+          <ChevronDown size={14} className={`transition-transform ${expanded ? '' : '-rotate-90'}`} />
+          <span className="font-medium">Activity</span>
+          <span className="tabular-nums">{toolCount} {toolCount === 1 ? 'call' : 'calls'}</span>
+          {isStreaming && <span className="tabular-nums">{elapsed}s</span>}
           {hasRunningTool && (
-            <span className="flex items-center gap-1 text-[10px] font-bold text-[var(--color-accent)] animate-pulse">
-              <Activity size={10} />running
+            <span className="flex items-center gap-1 text-[var(--color-accent)]">
+              <Sparkles size={12} className="animate-spin-slow" />Running
             </span>
           )}
-          {hasFailedTool && (
-            <span className="flex items-center gap-1 text-[10px] font-bold text-red-500">
-              <AlertCircle size={10} />failed
-            </span>
-          )}
-        </div>
-
-        <ChevronDown size={14} className={`text-[var(--color-text-quaternary)] transition-transform duration-300 ${
-          expanded ? 'rotate-180' : ''
-        }`} />
-      </button>
+        </button>
+        {failedCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setView(errorsOnly ? 'all' : 'errors')}
+            title={errorsOnly ? 'Show all activity' : 'Show only failed tool calls'}
+            className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-amber-700 hover:bg-amber-500/10 dark:text-amber-400"
+          >
+            <AlertCircle size={12} />
+            {errorsOnly ? 'Show all' : failedCount + (failedCount === 1 ? ' error' : ' errors')}
+          </button>
+        )}
+      </div>
 
       {expanded && (
         <div className="border-t border-[var(--color-border)]/50 animate-fade-in">
-          {parts.map((part, idx) => {
+          {activityRows(parts).map(({ part, count }, idx) => {
+            if (errorsOnly && (part.type !== 'tool' || part.state.status !== 'error')) return null
             if (part.type === 'reasoning') {
               const text = (part as any).text || ''
               return (
@@ -131,7 +127,7 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
               )
             }
             if (part.type === 'tool') {
-              return <ToolPartView key={part.id || `t-${idx}`} part={part as ToolPart} />
+              return <ToolPartView key={part.id || `t-${idx}`} part={part as ToolPart} occurrences={count} />
             }
             return null
           })}

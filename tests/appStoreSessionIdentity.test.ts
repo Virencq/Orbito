@@ -51,6 +51,16 @@ describe('app store session identity', () => {
     })
   })
 
+  it('keeps a background Code report out of the active Cowork chat',async()=>{
+    const {useAppStore}=await import('../src/stores/appStore')
+    useWorkspaceStore.setState({codeProjects:[{id:'code',name:'Code',path:'/code',createdAt:1,updatedAt:1}]})
+    const sid=useAppStore.getState().createSession()
+    const report=await useAppStore.getState().createReportSession('Daily QA','code')
+    expect(useAppStore.getState().activeSessionId).toBe(sid)
+    expect(useAppStore.getState().codeSessionIds).toContain(report)
+    expect(useAppStore.getState().codeActiveSessionId).toBeNull()
+  })
+
   it('restores the durable UI session identity from SQLite without reusing a stale ACP id', async () => {
     getAllSessions.mockResolvedValueOnce([{
       id: 'ui-session',
@@ -159,6 +169,15 @@ describe('app store session identity', () => {
     expect(useAppStore.getState().codeSessionIds).toContain(codeSessionId)
   })
 
+  it('removes a deleted chat from all Cowork project session links', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    useWorkspaceStore.getState().addProject({ name: 'Project deletion', path: '/project', sessionId: 'deleted-chat', sessionIds: ['kept-chat', 'deleted-chat'] })
+    useAppStore.getState().deleteSession('deleted-chat')
+    const project = useWorkspaceStore.getState().projects.find((item) => item.name === 'Project deletion')
+    expect(project?.sessionIds).toEqual(['kept-chat'])
+    expect(project?.sessionId).toBe('kept-chat')
+  })
+
   it('removes deleted Code sessions from Code-only state without changing Cowork selection', async () => {
     const { useAppStore } = await import('../src/stores/appStore')
     useAppStore.setState({
@@ -229,16 +248,35 @@ describe('app store session identity', () => {
     expect(useWorkspaceStore.getState().codeProjects.find((project) => project.id === staleProjectId)?.sessionId).toBeUndefined()
   })
 
-  it('automatically associates a newly created Code session with the active project', async () => {
+  it('starts a new Code chat without inheriting the active project', async () => {
     const { useAppStore } = await import('../src/stores/appStore')
     const projectId = useWorkspaceStore.getState().addCodeProject({
-      name: 'Active project',
+      name: 'Previously active project',
       path: 'C:\\work\\active',
     })
+    useWorkspaceStore.getState().setActiveCodeProject(projectId)
 
     const sessionId = useAppStore.getState().createCodeSession()
 
-    expect(useWorkspaceStore.getState().codeProjects.find((project) => project.id === projectId)?.sessionId).toBe(sessionId)
+    expect(useWorkspaceStore.getState().activeCodeProjectId).toBeNull()
+    expect(useAppStore.getState().codeWorkspaceDir).toBeNull()
+    expect(useWorkspaceStore.getState().codeProjects.find((project) => project.id === projectId)?.sessionId).toBeUndefined()
+    expect(useAppStore.getState().codeActiveSessionId).toBe(sessionId)
+  })
+
+  it('starts a new Cowork chat without inheriting the active folder project', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const projectId = useWorkspaceStore.getState().addProject({
+      name: 'Previously active project',
+      path: 'C:\\work\\cowork',
+    })
+    useAppStore.setState({ workspaceDir: 'C:\\work\\cowork' })
+
+    const sessionId = useAppStore.getState().createSession()
+
+    expect(useWorkspaceStore.getState().projects.find((project) => project.id === projectId)?.sessionId).toBeUndefined()
+    expect(useWorkspaceStore.getState().projects.find((project) => project.id === projectId)?.sessionIds).toBeUndefined()
+    expect(useAppStore.getState().activeSessionId).toBe(sessionId)
   })
 
   it('clears project session links when all conversations are cleared', async () => {
@@ -269,5 +307,62 @@ describe('app store session identity', () => {
     expect(useAppStore.getState().codeActiveSessionId).toBeNull()
     expect(useWorkspaceStore.getState().projects.find((project) => project.id === coworkProjectId)?.sessionId).toBeUndefined()
     expect(useWorkspaceStore.getState().codeProjects.find((project) => project.id === codeProjectId)?.sessionId).toBeUndefined()
+  })
+})
+
+describe('history races and transient updates', () => {
+  it('merges pending history with local submissions exactly once', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const id = 'pending-history'
+    const message = (key: string) => ({
+      info: { id: key, sessionID: id, role: 'user' as const, time: { created: 1 } }, parts: [],
+    })
+    getMessages.mockResolvedValueOnce([message('old'), message('sent')] as never[])
+    const pending = useAppStore.getState().loadMessages(id)
+    useAppStore.getState().addMessage(id, message('sent'))
+    await pending
+    expect(useAppStore.getState().sessionMessages[id].map((item) => item.info.id)).toEqual(['old', 'sent'])
+  })
+
+  it('preserves the first local prompt when a database snapshot has not saved it yet', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const id = 'first-prompt-history-race'
+    const prompt = {
+      info: { id: 'first', sessionID: id, role: 'user' as const, time: { created: 1 } },
+      parts: [],
+    }
+    const reply = {
+      info: { id: 'reply', sessionID: id, role: 'assistant' as const, time: { created: 2 } },
+      parts: [],
+    }
+    useAppStore.setState((state) => ({ sessionMessages: { ...state.sessionMessages, [id]: [prompt, reply] } }))
+    getMessages.mockResolvedValueOnce([reply] as never[])
+    await useAppStore.getState().loadMessages(id)
+    expect(useAppStore.getState().sessionMessages[id]).toEqual([prompt, reply])
+  })
+
+  it('does not repopulate a deleted conversation after a delayed read', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const id = 'deleted-during-read'
+    getMessages.mockResolvedValueOnce([])
+    const pending = useAppStore.getState().loadMessages(id)
+    useAppStore.getState().deleteSession(id)
+    await pending
+    expect(useAppStore.getState().sessionMessages[id]).toBeUndefined()
+  })
+
+  it('never serializes session metadata for streaming deltas', async () => {
+    const { useAppStore } = await import('../src/stores/appStore')
+    const store = useAppStore.getState()
+    const spy = vi.spyOn(JSON, 'stringify')
+    try {
+      store.startStreaming('one', 'pending-one')
+      for (let i = 0; i < 200; i++) store.appendStreamingDelta('one', 'text', 'x')
+      expect(useAppStore.getState().streamingMessage.one.parts).toMatchObject([{ text: 'x'.repeat(200) }])
+      store.discardStream('one')
+      expect(spy.mock.calls.filter(([value]) => value?.state?.sessions)).toHaveLength(0)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

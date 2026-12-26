@@ -4,7 +4,14 @@ import type { KiloMessage, MessagePart } from '../types'
 let db: Database | null = null
 let dbInitPromise: Promise<Database> | null = null
 
+// The UI creates sessions optimistically. Keep their initial SQLite insert
+// ahead of message writes and metadata updates without delaying model output.
+const pendingSessionCreates = new Map<string, Promise<void>>()
+
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS run_history (id INTEGER PRIMARY KEY,task TEXT,project TEXT,agent TEXT,at INTEGER,status TEXT,elapsed INTEGER,tools INTEGER,tokens INTEGER,content TEXT);
+CREATE INDEX IF NOT EXISTS history_project ON run_history(project,at);
+CREATE TABLE IF NOT EXISTS checkpoints (id INTEGER PRIMARY KEY,project TEXT,root TEXT,file TEXT,at INTEGER,content TEXT);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT '',
@@ -90,18 +97,28 @@ export async function createSession(
   model = '',
   piId?: string,
 ): Promise<void> {
-  const d = await getDatabase()
-  const now = Date.now()
-  await d.execute(
-    'INSERT INTO sessions (id, title, model, pi_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-    [id, title, model, piId || null, now, now]
-  )
+  const pending = (async () => {
+    const d = await getDatabase()
+    const now = Date.now()
+    await d.execute(
+      'INSERT INTO sessions (id, title, model, pi_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [id, title, model, piId || null, now, now]
+    )
+  })()
+  pendingSessionCreates.set(id, pending)
+  try {
+    await pending
+  } finally {
+    if (pendingSessionCreates.get(id) === pending) pendingSessionCreates.delete(id)
+  }
 }
 
 export async function updateSession(
   id: string,
   updates: Partial<Pick<SessionRow, 'title' | 'model' | 'pi_id'>>,
 ): Promise<void> {
+  const pending = pendingSessionCreates.get(id)
+  if (pending) await pending
   const d = await getDatabase()
   const sets: string[] = []
   const params: any[] = []
@@ -114,6 +131,8 @@ export async function updateSession(
 }
 
 export async function deleteSession(id: string): Promise<void> {
+  const pending = pendingSessionCreates.get(id)
+  if (pending) await pending
   const d = await getDatabase()
   await d.execute('DELETE FROM messages WHERE session_id = ?', [id])
   await d.execute('DELETE FROM sessions WHERE id = ?', [id])
@@ -131,6 +150,8 @@ export interface MessageRow {
 }
 
 export async function getMessages(sessionId: string): Promise<KiloMessage[]> {
+  const pending = pendingSessionCreates.get(sessionId)
+  if (pending) await pending
   const d = await getDatabase()
   const rows = await d.select<MessageRow[]>(
     'SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC',
@@ -149,12 +170,32 @@ export async function saveMessage(
   parts: MessagePart[],
   info: Record<string, any> = {}
 ): Promise<void> {
+  const pending = pendingSessionCreates.get(sessionId)
+  if (pending) await pending
   const d = await getDatabase()
-  const now = Date.now()
+  const now = typeof info.time?.created === 'number' ? info.time.created : Date.now()
   await d.execute(
     'INSERT INTO messages (id, session_id, role, parts, info, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET parts = excluded.parts, info = excluded.info',
     [id, sessionId, role, JSON.stringify(parts), JSON.stringify(info), now]
   )
+}
+
+// Repair only an assistant-first conversation, using a user-confirmed prompt.
+export async function restoreInitialPrompt(sessionId: string, text: string): Promise<KiloMessage> {
+  const d = await getDatabase()
+  const first = (await d.select<MessageRow[]>('SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1', [sessionId]))[0]
+  if (!first || first.role !== 'assistant' || !text.trim()) throw new Error('This conversation is not missing its initial prompt.')
+  const id = sessionId + ':restored-initial-prompt'
+  const created = first.created_at - 1
+  const message: KiloMessage = {
+    info: { id, sessionID: sessionId, role: 'user', time: { created } },
+    parts: [{ id: id + '-text', type: 'text', text: text.trim(), sessionID: sessionId, messageID: id }],
+  }
+  await d.execute(
+    'INSERT INTO messages (id, session_id, role, parts, info, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [id, sessionId, 'user', JSON.stringify(message.parts), JSON.stringify(message.info), created],
+  )
+  return message
 }
 
 export async function deleteMessage(id: string): Promise<void> {
@@ -179,3 +220,22 @@ export async function setSetting(key: string, value: string): Promise<void> {
   )
 }
 
+
+// Save both rows in one SQLite statement before retiring any original history.
+// A failed insert leaves the previous conversation untouched.
+export async function saveEditedTurn(sessionId: string, previous: KiloMessage[], user: KiloMessage, answer: KiloMessage) {
+  const d = await getDatabase()
+  const now = Date.now()
+  const rows = [user, answer].flatMap(({ info, parts }) =>
+    [info.id, sessionId, info.role, JSON.stringify(parts), JSON.stringify(info), now])
+  await d.execute(
+    'INSERT INTO messages (id, session_id, role, parts, info, created_at) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)',
+    rows,
+  )
+  try {
+    await deleteMessagesByIds(previous.map((message) => message.info.id))
+  } catch (error) {
+    await deleteMessagesByIds([user.info.id, answer.info.id])
+    throw error
+  }
+}

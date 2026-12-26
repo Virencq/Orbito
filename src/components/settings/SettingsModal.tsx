@@ -1,18 +1,22 @@
+import { smartPromptEnabled, setSmartPromptEnabled } from '../../utils/smartPrompt'
+import { TextSizeSetting } from './TextSizeSetting'
 import { useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import { useAppStore } from '../../stores'
-import { X, Cpu, Server, Sparkles, CheckCircle, Sun, Moon, Globe, Upload, FileText } from 'lucide-react'
+import { X, Cpu, Server, Sparkles, CheckCircle, Sun, Moon, Globe, Upload, FileText, Mic } from 'lucide-react'
 import { MCPSettings } from '../mcp'
 import { SkillSettings } from '../skills'
 import { WebSearchSettings } from '../websearch'
 import { ScrollShadow } from "@heroui/react"
 import i18n from '../../i18n'
 import { COLOR_SCHEMES } from '../../themes'
+import { ClaudeLocalImport } from '../workspace/ClaudeLocalImport'
 import { ImportLibraryButton } from '../workspace/WorkspaceLibraryPage'
 import { useMCPStore } from '../../stores/mcpStore'
 import { JCodeModelControls } from './JCodeModelControls'
 import { GlobalInstructionsSettings } from './GlobalInstructionsSettings'
+import { VoiceInputSettings } from './VoiceInputSettings'
 import { useSkillStore } from '../../stores/skillStore'
 import { probeJCode, runDoctor, inspectJCodeConfig, updateRuntimeSettings, type JCodeConfigInspection, type JCodeDoctorResult, type JCodeRuntimeInfo, type JCodeRuntimeSettings } from '../../utils/jcodeClient'
 
@@ -254,6 +258,7 @@ function JCodeRuntimeSettings() {
 export function SettingsModal({ onClose, initialTab = 'provider', open = true }: SettingsModalProps) {
   const { theme, setTheme, colorScheme, setColorScheme, locale, setLocale } = useAppStore()
   const [activeTab, setActiveTab] = useState(initialTab)
+  const [smartPrompt, setSmartPrompt] = useState(smartPromptEnabled)
 
   // The modal is rendered through a portal, so hiding its parent in App.tsx
   // does not hide this overlay. Keep hooks warm but remove the portal when closed.
@@ -274,11 +279,13 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
             {[
               { id: 'provider', icon: Cpu, label: 'JCode Runtime' },
               { id: 'instructions', icon: FileText, label: 'Global Instructions' },
+              { id: 'smartprompt', icon: Sparkles, label: 'Smart Prompt' },
+              { id: 'voice', icon: Mic, label: 'Voice Input' },
               { id: 'mcp', icon: Server, label: 'MCP Servers' },
               { id: 'skills', icon: Sparkles, label: 'Skills' },
               { id: 'websearch', icon: Globe, label: 'Web Search' },
               { id: 'appearance', icon: theme === 'light' ? Sun : Moon, label: 'Appearance' },
-              { id: 'library', icon: Upload, label: 'Import Claude Cowork' },
+              { id: 'library', icon: Upload, label: 'Import Claude Desktop' },
             ].map((item) => (
               <button
                 key={item.id}
@@ -321,11 +328,13 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
               <h3 className="text-xl font-semibold text-text tracking-[-0.02em]">
                 {activeTab === 'provider' && 'JCode Runtime'}
               {activeTab === 'instructions' && 'Global Instructions'}
+               {activeTab === 'smartprompt' && 'Smart Prompt Resolution'}
+              {activeTab === 'voice' && 'Voice Input'}
               {activeTab === 'mcp' && 'MCP Servers'}
               {activeTab === 'skills' && 'Skills'}
               {activeTab === 'websearch' && 'Web Search'}
               {activeTab === 'appearance' && 'Appearance'}
-              {activeTab === 'library' && 'Import Claude Cowork'}
+              {activeTab === 'library' && 'Import Claude Desktop'}
               </h3>
               <p className="text-[12px] text-text-tertiary mt-1">Runtime and workspace configuration for the installed JCode CLI.</p>
             </div>
@@ -341,21 +350,24 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
           <div className="flex-1 overflow-hidden">
             {activeTab === 'provider' && <JCodeRuntimeSettings />}
             {activeTab === 'instructions' && <GlobalInstructionsSettings />}
+             {activeTab === 'smartprompt' && <div className="p-8 space-y-4"><label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={smartPrompt} onChange={e => { setSmartPromptEnabled(e.target.checked); setSmartPrompt(e.target.checked) }} /> Enable Smart Prompt Resolution</label><p className="text-sm text-text-secondary">Resolve short local and project commands using deterministic rules. No extra AI calls. Disable to remove all smart intent hints. Original prompts and JCode approvals are preserved.</p><p className="text-xs text-text-secondary">Example: jcode version → inspect installed CLI, not GitHub releases.</p></div>}
+            {activeTab === 'voice' && <ScrollShadow className="h-full px-8 py-7"><VoiceInputSettings /></ScrollShadow>}
 
             {activeTab === 'library' && (
               <ScrollShadow className="h-full px-8 py-7 animate-fade-in">
                 <div className="max-w-3xl mx-auto space-y-5">
                   <div>
                     <div className="section-eyebrow mb-2">Migration</div>
-                    <h4 className="text-xl font-semibold text-text">Bring your Claude work into Cowork</h4>
+                    <h4 className="text-xl font-semibold text-text">Bring your Claude work into Orbito</h4>
                     <p className="mt-1 text-[13px] leading-6 text-text-tertiary">
-                      Import a Claude data-export ZIP, conversations.json file, or Cowork backup bundle. Supported chats, projects, artifacts, skills, and connector definitions are merged into Cowork without replacing existing data.
+                      Scan this PC or choose a Claude export ZIP, conversations.json file, or Cowork backup.
                     </p>
                   </div>
+                  <ClaudeLocalImport />
                   <div className="rounded-xl border border-border bg-surface p-5">
                     <div className="flex items-center justify-between gap-5">
                       <div>
-                        <div className="text-[14px] font-semibold text-text">Import Claude Cowork data</div>
+                        <div className="text-[14px] font-semibold text-text">Import Claude Desktop data</div>
                         <p className="mt-1 text-[12px] leading-5 text-text-tertiary">Choose the export or backup file. Chat history is added to your conversation list; duplicate chat IDs and connector names are skipped.</p>
                       </div>
                       <ImportLibraryButton />
@@ -379,9 +391,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                   <div className="rounded-xl border border-[#d97745]/20 bg-[#fff8f3] p-5">
                     <div className="text-[13px] font-semibold text-[#684f42]">About Claude imports</div>
                     <p className="mt-1 text-[12px] leading-5 text-[#8b6d5b]">
-                      Claude provides a personal data export, but it does not provide a general API that lets this app pull private projects, connectors, or artifacts directly.
-                      This workflow imports data present in the selected file. Local project folders, plugin packages, and credentials that are not included in the export must be added or reconnected separately. Imported plugin/configuration files are not executed automatically.
-                    </p>
+                      Local import reads supported Chat and Cowork text, project metadata and Markdown memory. Attachments, tool logs, Code transcripts, protected credentials and cloud-only data are excluded. Re-scan to add new messages.</p>
                   </div>
                 </div>
               </ScrollShadow>
@@ -394,7 +404,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                     <div className="flex flex-col mb-6">
                       <h4 className="section-eyebrow mb-2">Visual style</h4>
                       <h2 className="text-xl font-semibold text-text tracking-[-0.02em]">Interface theme</h2>
-                      <p className="text-[13px] text-text-tertiary mt-1">Choose the appearance of Cowork.</p>
+                      <p className="text-[13px] text-text-tertiary mt-1">Choose the appearance of Orbito.</p>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       {(['light', 'dark'] as const).map((th) => (
@@ -427,6 +437,8 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                         </button>
                       ))}
                     </div>
+
+                    <TextSizeSetting />
 
                     {/* Color Scheme Picker */}
                     <div className="mt-8 pt-7 border-t border-border">

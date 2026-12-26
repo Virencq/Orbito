@@ -9,8 +9,9 @@ export interface CoworkProject {
   path?: string
   sessionId?: string
   sessionIds?: string[]
+  mergedIds?: string[]
   instructions?: string
-  /** JCode decides when parallelism helps, unless swarm is explicitly forced. */
+  /** automatic lets JCode decide; swarm forces its built-in swarm mode. */
   swarmMode?: ProjectSwarmMode
   createdAt: number
   updatedAt: number
@@ -22,13 +23,14 @@ export interface CodeProject {
   path: string
   sessionId?: string
   instructions?: string
-  /** JCode decides when parallelism helps, unless swarm is explicitly forced. */
+  /** automatic lets JCode decide; swarm forces its built-in swarm mode. */
   swarmMode?: ProjectSwarmMode
   createdAt: number
   updatedAt: number
 }
 
 export interface CoworkArtifact {
+  projectId?: string
   id: string
   name: string
   type?: string

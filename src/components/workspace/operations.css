@@ -1,0 +1,117 @@
+.operations {
+  margin: auto;
+  width: min(790px, 94vw);
+  height: min(735px, 90vh);
+  padding: 0;
+  border-radius: 16px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: 14px;
+  overflow: hidden;
+}
+.operations[open] {
+  display: flex;
+  flex-direction: column;
+}
+.operations::backdrop {
+  background: #0008;
+}
+.operations :is(header, nav) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 20px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid #8884;
+}
+.operations header strong {
+  margin-right: auto;
+  font-size: 18px;
+}
+.operations section {
+  overflow: auto;
+  padding: 20px;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.operations button,
+.operations select,
+.operations input,
+.operations textarea {
+  border: 1px solid #8885;
+  background: #8881;
+  color: inherit;
+  border-radius: 7px;
+  margin: 3px;
+  padding: 6px 10px;
+  max-width: 100%;
+}
+.operations select {
+  color-scheme: light;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+.dark .operations select {
+  color-scheme: dark;
+}
+.operations select option,
+.operations select optgroup {
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+.operations nav button {
+  border-color: transparent;
+  background: transparent;
+  margin: 0;
+}
+.operations button:hover,
+.operations button[aria-pressed='true'] {
+  background: #dc784229;
+  border-color: #dc78427a;
+}
+.operations button:disabled {
+  opacity: 0.5;
+}
+.operations :is(button, summary) {
+  cursor: pointer;
+}
+.operations input:not([type='number']),
+.operations textarea {
+  display: block;
+  width: calc(100% - 6px);
+  margin-block: 9px;
+}
+.operations label {
+  display: inline-flex;
+  align-items: center;
+  margin: 6px;
+  gap: 4px;
+}
+.operations h2 {
+  font-size: 20px;
+  font-weight: 600;
+}
+.operations h3 {
+  margin: 18px 0 6px;
+  font-weight: 600;
+}
+.operations p {
+  opacity: 0.82;
+  margin: 6px 0 10px;
+}
+.operations [role='status'] {
+  color: #d77c46;
+}
+.operations article,
+.operations details {
+  padding: 12px 0;
+  border-bottom: 1px solid #8884;
+}
+.operations pre {
+  white-space: pre-wrap;
+  max-height: 240px;
+  overflow: auto;
+  font: inherit;
+  margin-block: 8px;
+}

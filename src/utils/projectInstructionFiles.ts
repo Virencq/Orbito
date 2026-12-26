@@ -5,7 +5,7 @@ export type ProjectInstructionFileName = typeof PROJECT_INSTRUCTION_FILE_NAMES[n
 
 function joinPath(directory: string, fileName: string): string {
   const separator = directory.includes('\\') ? '\\' : '/'
-  return `${directory.replace(/[\\\\/]+$/, '')}${separator}${fileName}`
+  return `${directory.replace(/[\\/]+$/, '')}${separator}${fileName}`
 }
 
 export interface ProjectInstructionFile {
@@ -19,23 +19,41 @@ export interface ProjectInstructionFile {
  * their contents differ so callers can show the sources and preserve each file.
  * Callers can de-duplicate prompt content separately while still showing every source.
  */
-export async function readProjectInstructionFiles(directory: string): Promise<ProjectInstructionFile[]> {
-  const results: ProjectInstructionFile[] = []
-  const seenPaths = new Set<string>()
-  for (const name of PROJECT_INSTRUCTION_FILE_NAMES) {
-    const path = joinPath(directory, name)
-    const normalizedPath = path.toLowerCase()
-    if (seenPaths.has(normalizedPath)) continue
-    seenPaths.add(normalizedPath)
+const pendingReads = new Map<string, Promise<ProjectInstructionFile[]>>()
+
+export function readProjectInstructionFiles(directory: string): Promise<ProjectInstructionFile[]> {
+  // Coalesce simultaneous panel and prompt requests. Never reuse a completed
+  // read across prompts because editors outside Orbito may change instructions.
+  const pending = pendingReads.get(directory)
+  if (pending) return pending
+  const read = loadInstructionFiles(directory).finally(() => {
+    if (pendingReads.get(directory) === read) pendingReads.delete(directory)
+  })
+  pendingReads.set(directory, read)
+  return read
+}
+
+async function loadInstructionFiles(directory: string): Promise<ProjectInstructionFile[]> {
+  const uniqueFiles = PROJECT_INSTRUCTION_FILE_NAMES
+    .map((name) => ({ name, path: joinPath(directory, name) }))
+    .filter((file, index, files) =>
+      files.findIndex((candidate) => candidate.path.toLowerCase() === file.path.toLowerCase()) === index,
+    )
+
+  // The files are independent optional reads. Run them concurrently to avoid
+  // serializing four frontend-to-Rust IPC round trips on each prompt.
+  const results = await Promise.all(uniqueFiles.map(async ({ name, path }): Promise<ProjectInstructionFile | null> => {
     try {
       const content = await invoke<string>('read_text_file', { path })
       const normalizedContent = content.trim()
-      if (normalizedContent) results.push({ name, path, content: normalizedContent })
+      return normalizedContent ? { name, path, content: normalizedContent } : null
     } catch {
       // Missing optional instruction files are expected.
+      return null
     }
-  }
-  return results
+  }))
+
+  return results.filter((file): file is ProjectInstructionFile => file !== null)
 }
 
 /**
@@ -58,5 +76,6 @@ export async function saveProjectInstructionFile(
     ?? 'JCODE.md'
   const path = joinPath(directory, targetName)
   await invoke('write_text_file', { path, content })
+  pendingReads.delete(directory)
   return { name: targetName, path, content }
 }

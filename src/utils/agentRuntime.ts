@@ -27,15 +27,16 @@ export interface AgentRuntimeConfig {
   agentMcpTools?: AgentMCPTool[]
 }
 
+/**
+ * Only include skill instructions when the user's current message explicitly
+ * names that skill. JCode remains responsible for its own native skill system.
+ */
 export function formatAgentSkillsBlock(skills: SkillInfo[]): string | undefined {
   if (skills.length === 0) return undefined
-  const blocks = skills.map((skill) =>
-    skill.content
-      ? `<skill name="${skill.name}">\n${skill.description ? `Description: ${skill.description}\n` : ''}${skill.content}\n</skill>`
-      : `<skill name="${skill.name}">\n${skill.description || ''}\n</skill>`,
-  )
-  return '## Active Skills\nThe following skills are activated and their instructions should be followed:\n' +
-    blocks.join('\n\n')
+  return skills.map((skill) => [
+    `## Requested skill: ${skill.name}`,
+    skill.content?.trim() || (skill.location ? `Read and follow: ${skill.location}` : ''),
+  ].filter(Boolean).join('\n')).join('\n\n')
 }
 
 export function assembleAgentRuntimePrompt(
@@ -51,19 +52,27 @@ export function assembleAgentRuntimePrompt(
 export const DEFAULT_AGENT_ID = 'agent_default'
 
 /**
- * Skills the agent should see. Custom agents are curated: only explicitly
- * mounted skills. The built-in default agent is a generalist — unless the
- * user mounted at least one skill on it, it sees every enabled skill, so
- * seeded skills (e.g. make-pptx) work out of the box.
+ * Orbito does not advertise or auto-select skills. JCode handles native skill
+ * discovery. Orbito injects only skills explicitly named in the user's prompt.
  */
-export function resolveAgentSkillNames(agent: Agent | null, availableSkills: SkillInfo[]): string[] {
-  if (agent && agent.id !== DEFAULT_AGENT_ID && agent.skills.length > 0) {
-    return [...agent.skills]
-  }
-  if (agent && agent.id !== DEFAULT_AGENT_ID) {
-    return []
-  }
-  return availableSkills.filter((skill) => skill.enabled).map((skill) => skill.name)
+export function resolveAgentSkillNames(
+  _agent: Agent | null,
+  availableSkills: SkillInfo[],
+  userPrompt = '',
+): string[] {
+  if (!userPrompt.trim()) return []
+  const prompt = userPrompt.toLocaleLowerCase()
+  return availableSkills
+    .filter((skill) => {
+      if (!skill.enabled) return false
+      const name = skill.name.trim().toLocaleLowerCase()
+      if (!name) return false
+      const index = prompt.indexOf(name)
+      if (index < 0) return false
+      const isWord = (value: string | undefined) => Boolean(value && /[a-z0-9]/i.test(value))
+      return !isWord(prompt[index - 1]) && !isWord(prompt[index + name.length])
+    })
+    .map((skill) => skill.name)
 }
 
 export function buildAgentRuntimeSnapshot(
@@ -73,7 +82,7 @@ export function buildAgentRuntimeSnapshot(
   selectedSkillNames?: string[],
   workspaceDir?: string,
 ): TaskAgentRuntime {
-  const skillNames = selectedSkillNames ?? resolveAgentSkillNames(agent, availableSkills)
+  const skillNames = selectedSkillNames ?? []
   const enabledSkills = skillNames
     .map((name) => availableSkills.find((skill) => skill.name === name))
     .filter((skill): skill is SkillInfo => Boolean(skill?.enabled))

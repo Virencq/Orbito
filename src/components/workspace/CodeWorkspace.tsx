@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { FolderOpen, FileCode2, X, Files, GitBranch, ArrowUpRight, Users } from 'lucide-react'
+import { FolderOpen, FileCode2, X, Files, GitBranch, ArrowUpRight, Users, PlayCircle } from 'lucide-react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { FilePreviewPanel } from '../preview/FilePreviewPanel'
 import { FileTree } from './FileTree'
 import { useAppStore } from '../../stores/appStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useFilePreviewStore } from '../../stores/filePreviewStore'
+import { useTaskStore } from '../../stores/taskStore'
 import { activateCodeProject } from '../../utils/codeProjectActions'
 import { projectPathsEqual } from '../../utils/projectPaths'
 import { ChatView } from '../chat/ChatView'
@@ -19,6 +20,24 @@ export function CodeWorkspace() {
   const preview = useFilePreviewStore((s) => s.preview)
   const closePreview = useFilePreviewStore((s) => s.closePreview)
   const [showFiles, setShowFiles] = useState(false)
+  const [showRunPanel, setShowRunPanel] = useState(false)
+  useEffect(() => {
+    setShowRunPanel(false)
+    setRunGoal('')
+    setRunCriteria('')
+    setRunResponse('')
+    closePreview()
+  }, [activeCodeProjectId, closePreview])
+  const [runGoal, setRunGoal] = useState('')
+  const [runCriteria, setRunCriteria] = useState('')
+  const [runResponse, setRunResponse] = useState('')
+  const startProjectRun = useTaskStore((s) => s.startProjectRun)
+  const allTasks = useTaskStore((s) => s.tasks)
+  const projectRuns = allTasks.filter((task) => task.projectId === activeCodeProjectId && task.runUntilComplete)
+  const toggleTask = useTaskStore((s) => s.toggleTask)
+  const respondToProjectRun = useTaskStore((s) => s.respondToProjectRun)
+  const approveProjectRunTool = useTaskStore((s) => s.approveProjectRunTool)
+  const activeProjectRun = [...projectRuns].reverse().find((task) => task.enabled || task.lastStatus === 'waiting_for_approval') || [...projectRuns].reverse()[0]
 
   useEffect(() => {
     if (!activeCodeProject) return
@@ -57,7 +76,7 @@ export function CodeWorkspace() {
 
   return (
     <div className="code-workspace h-full min-h-0 min-w-0 flex-1 flex flex-col overflow-hidden bg-bg text-text">
-      <header className="h-12 shrink-0 border-b border-border bg-surface flex items-center px-4">
+      <header className="min-h-12 shrink-0 border-b border-border bg-surface flex flex-wrap items-center gap-y-1 px-3 py-1">
         <div className="h-6 w-px bg-[#e8e3de] mr-3" />
 
         <div className="flex items-center gap-2 min-w-0">
@@ -74,22 +93,19 @@ export function CodeWorkspace() {
           </div>
         </div>
 
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1.5">
           {activeCodeProject && (
+            <>
             <label className="mr-1 flex items-center gap-1.5 text-[11px] text-[#756b62]">
-              <Users size={13}/>
-              <span>Swarm</span>
-              <select
-                aria-label="Project swarm mode"
-                value={activeCodeProject.swarmMode ?? 'automatic'}
-                onChange={(event) => useWorkspaceStore.getState().updateCodeProject(activeCodeProject.id, { swarmMode: event.target.value as 'automatic' | 'swarm' })}
-                className="h-8 rounded-md border border-[#e2ddd7] bg-white px-2 text-[11px] text-[#403a34]"
-                title="Choose how JCode uses its built-in swarm"
-              >
-                <option value="automatic">Automatic</option>
-                <option value="swarm">Always on</option>
+              <Users size={13}/><span>Swarm</span>
+              <select aria-label="Project coding swarm mode" value={activeCodeProject.swarmMode ?? 'automatic'} onChange={(event) => useWorkspaceStore.getState().updateCodeProject(activeCodeProject.id, { swarmMode: event.target.value as 'automatic' | 'swarm' })} className="h-8 rounded-md border border-[#e2ddd7] bg-white px-2 text-[11px] text-[#403a34]">
+                <option value="automatic">Automatic</option><option value="swarm">Request workers</option>
               </select>
             </label>
+            {activeProjectRun && <span className="max-w-[150px] truncate text-[10px] text-[#81786f]" title={activeProjectRun.lastProgress || activeProjectRun.lastStatus}>{activeProjectRun.lastStatus === 'running' ? 'Working' : activeProjectRun.lastStatus === 'pending' ? 'Queued' : activeProjectRun.lastStatus === 'completed' ? 'Completed' : activeProjectRun.lastStatus === 'waiting_for_approval' ? 'Needs input' : activeProjectRun.lastStatus} · {activeProjectRun.continuationAttempts || 0}</span>}
+            {activeProjectRun && activeProjectRun.lastStatus !== 'completed' && activeProjectRun.lastStatus !== 'waiting_for_approval' && <button onClick={() => void toggleTask(activeProjectRun.id)} className="h-8 rounded-md border border-[#e2ddd7] bg-white px-2 text-[10px] text-[#403a34]">{activeProjectRun.enabled ? 'Pause run' : 'Resume run'}</button>}
+            <button onClick={() => setShowRunPanel((value) => !value)} className="h-8 rounded-md border border-[#d8c5b5] bg-[#f8f1eb] px-2.5 text-[11px] text-[#9b562f] flex items-center gap-1.5"><PlayCircle size={13}/>{activeProjectRun?.lastStatus === 'waiting_for_approval' ? 'Respond' : 'Run until done'}</button>
+            </>
           )}
           <button
             onClick={() => setShowFiles((open) => !open)}
@@ -110,7 +126,18 @@ export function CodeWorkspace() {
         </div>
       </header>
 
-      <main className="min-h-0 min-w-0 h-full flex-1 flex overflow-hidden bg-bg">
+      {showRunPanel && activeCodeProject && (
+        <div className="absolute right-4 top-14 z-40 w-[min(440px,calc(100vw-32px))] rounded-xl border border-[#e2ddd7] bg-white p-4 shadow-xl">
+          <div className="mb-2 flex items-center justify-between"><strong className="text-[13px] text-[#302c28]">Persistent project run</strong><button onClick={() => setShowRunPanel(false)} className="rounded p-1 text-[#756b62] hover:bg-[#f5f2ef]"><X size={14}/></button></div>
+          <p className="mb-3 text-[11px] text-[#81786f]">Orbito will resume this project after each execution cycle until its completion criteria are verified, or it needs your input.</p>
+          <textarea value={runGoal} onChange={(event) => setRunGoal(event.target.value)} rows={4} placeholder="Describe the project outcome..." className="w-full resize-y rounded-lg border border-[#e2ddd7] p-3 text-[12px] text-[#302c28] outline-none focus:border-[#c69a7b]"/>
+          <input value={runCriteria} onChange={(event) => setRunCriteria(event.target.value)} placeholder="Optional acceptance criteria" className="mt-2 w-full rounded-lg border border-[#e2ddd7] px-3 py-2 text-[11px] text-[#302c28] outline-none focus:border-[#c69a7b]"/>
+          {activeProjectRun?.pendingToolApproval && <div className="mt-3 border-t border-[#eee9e4] pt-3"><p className="mb-2 text-[11px] text-[#81786f]">JCode requests permission: {activeProjectRun.pendingToolApproval.toolName}</p><div className="flex justify-end gap-2"><button onClick={() => void approveProjectRunTool(activeProjectRun.id, false)} className="rounded-lg border border-[#e2ddd7] px-3 py-2 text-[11px] text-[#302c28]">Deny</button><button onClick={() => void approveProjectRunTool(activeProjectRun.id, true)} className="rounded-lg bg-[#302c28] px-3 py-2 text-[11px] text-white">Approve</button></div></div>}
+          {activeProjectRun?.lastStatus === 'waiting_for_approval' && !activeProjectRun.pendingToolApproval && <div className="mt-3 border-t border-[#eee9e4] pt-3"><p className="mb-2 text-[11px] text-[#81786f]">The project is waiting for your answer.</p><input value={runResponse} onChange={(event) => setRunResponse(event.target.value)} placeholder="Answer the agent's question..." className="w-full rounded-lg border border-[#e2ddd7] px-3 py-2 text-[11px] text-[#302c28]"/><div className="mt-2 flex justify-end"><button disabled={!runResponse.trim()} onClick={() => { void respondToProjectRun(activeProjectRun.id, runResponse); setRunResponse(''); setShowRunPanel(false) }} className="rounded-lg bg-[#302c28] px-3 py-2 text-[11px] text-white disabled:opacity-40">Send and resume</button></div></div>}
+          <div className="mt-3 flex justify-end"><button disabled={!runGoal.trim()} onClick={async () => { await startProjectRun({ projectId: activeCodeProject.id, name: activeCodeProject.name, goal: runGoal.trim(), acceptanceCriteria: runCriteria.trim(), workspaceDir: activeCodeProject.path, swarmMode: activeCodeProject.swarmMode ?? 'automatic' }); setRunGoal(''); setRunCriteria(''); setShowRunPanel(false) }} className="rounded-lg bg-[#302c28] px-3 py-2 text-[11px] text-white disabled:opacity-40">Start persistent run</button></div>
+        </div>
+      )}
+      <main className="relative min-h-0 min-w-0 h-full flex-1 flex overflow-hidden bg-bg">
         {showFiles && workspaceDir && (
           <aside className="w-[260px] shrink-0 border-r border-[#e8e3de] bg-[#fcfbfa] flex flex-col">
             <div className="h-10 shrink-0 px-3 border-b border-[#eee9e4] flex items-center justify-between">
