@@ -28,7 +28,7 @@ fn validate_profile(profile: &AgentProfileFiles) -> Result<(), String> {
         return Err("Agent ID may only contain letters, numbers, '-' and '_'.".to_owned());
     }
     if !(0..=52).contains(&profile.speaker_id) {
-        return Err("Kokoro speaker ID must be between 0 and 52.".to_owned());
+        return Err("Speaker ID must be between 0 and 52.".to_owned());
     }
     if !matches!(
         profile.conversation_mode.as_str(),

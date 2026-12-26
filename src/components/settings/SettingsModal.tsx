@@ -279,7 +279,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
               { id: 'provider', icon: Cpu, label: 'JCode Runtime' },
               { id: 'instructions', icon: FileText, label: 'Global Instructions' },
               { id: 'smartprompt', icon: Sparkles, label: 'Smart Prompt' },
-              { id: 'voice', icon: Mic, label: 'Voice Input' },
+              { id: 'voice', icon: Mic, label: 'Voice' },
               { id: 'mcp', icon: Server, label: 'MCP Servers' },
               { id: 'skills', icon: Sparkles, label: 'Skills' },
               { id: 'websearch', icon: Globe, label: 'Web Search' },
@@ -328,7 +328,7 @@ export function SettingsModal({ onClose, initialTab = 'provider', open = true }:
                 {activeTab === 'provider' && 'JCode Runtime'}
               {activeTab === 'instructions' && 'Global Instructions'}
                {activeTab === 'smartprompt' && 'Smart Prompt Resolution'}
-              {activeTab === 'voice' && 'Voice Input'}
+              {activeTab === 'voice' && 'Voice'}
               {activeTab === 'mcp' && 'MCP Servers'}
               {activeTab === 'skills' && 'Skills'}
               {activeTab === 'websearch' && 'Web Search'}

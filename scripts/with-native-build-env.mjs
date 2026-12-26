@@ -255,7 +255,7 @@ function quoteBindgenPath(value) {
 }
 
 function windowsNativeEnvironment() {
-  // src-tauri/Cargo.toml depends on the local s-loop-speech crate directly.
+  // Orbito uses API-based voice (no bundled native speech crate).
   // Keep this wrapper focused on standalone MSVC/Ninja discovery on Windows.
   const msvcupEnvironment = findMsvcupEnvironment();
   if (!msvcupEnvironment) {

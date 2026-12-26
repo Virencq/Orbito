@@ -6,11 +6,6 @@ import type { Session, ProviderConfig, Companion, ProviderInfo, KiloMessage, Mes
 import * as db from '../utils/database'
 import { enrichSession } from '../utils/sessionMeta'
 import { DEFAULT_COLOR_SCHEME } from '../themes'
-import {
-  DEFAULT_KOKORO_SPEAKER_ID,
-  normalizeKokoroSpeakerId,
-  type KokoroSpeakerId,
-} from '../config/kokoroVoices'
 
 import type { TextSize, TextOverrides } from '../config/typography'
 
@@ -81,7 +76,6 @@ interface AppState {
   codeActiveSessionId: string | null
   codeSessionIds: string[]
   fileTreeVersion: number
-  kokoroSpeakerId: KokoroSpeakerId
   handsfreeEnabled: boolean
 
   // Skill mirror config
@@ -144,7 +138,6 @@ interface AppState {
   setCodeActiveSessionId: (id: string | null) => void
   markCodeSession: (id: string) => void
   incrementFileTreeVersion: () => void
-  setKokoroSpeakerId: (speakerId: KokoroSpeakerId) => void
   setHandsfreeEnabled: (enabled: boolean) => void
 
   // Actions - Companion
@@ -200,7 +193,6 @@ export const useAppStore = create<AppState>()(
       codeActiveSessionId: null,
       codeSessionIds: [],
       fileTreeVersion: 0,
-      kokoroSpeakerId: DEFAULT_KOKORO_SPEAKER_ID,
       handsfreeEnabled: false,
       githubMirror: '',
       npmRegistryMirror: 'https://registry.npmmirror.com',
@@ -740,9 +732,6 @@ export const useAppStore = create<AppState>()(
       setCodeActiveSessionId: (id) => set({ codeActiveSessionId: id }),
       markCodeSession: (id) => set((state) => ({ codeSessionIds: state.codeSessionIds.includes(id) ? state.codeSessionIds : [...state.codeSessionIds, id] })),
       incrementFileTreeVersion: () => set((state) => ({ fileTreeVersion: state.fileTreeVersion + 1 })),
-      setKokoroSpeakerId: (speakerId) => set({
-        kokoroSpeakerId: normalizeKokoroSpeakerId(speakerId),
-      }),
       setHandsfreeEnabled: (enabled) => set({ handsfreeEnabled: enabled }),
 
       // ---- Companion actions ----
@@ -770,10 +759,9 @@ export const useAppStore = create<AppState>()(
         codeSessionIds: state.codeSessionIds,
         githubMirror: state.githubMirror,
         npmRegistryMirror: state.npmRegistryMirror,
-        kokoroSpeakerId: state.kokoroSpeakerId,
         handsfreeEnabled: state.handsfreeEnabled,
       }),
-      version: 7,
+      version: 8,
       migrate: (persistedState, version) => {
         let nextState = persistedState as any
         if (version < 4) {
@@ -791,19 +779,9 @@ export const useAppStore = create<AppState>()(
             sessionMessages: {},
           }
         }
-        if (version < 6) {
-          nextState = {
-            ...nextState,
-            kokoroSpeakerId: normalizeKokoroSpeakerId(nextState.kokoroSpeakerId),
-          }
-        }
-        if (version < 7) {
-          // Older builds defaulted to a Chinese voice; move those users to British male George.
-          const previousSpeaker = normalizeKokoroSpeakerId(nextState.kokoroSpeakerId)
-          nextState = {
-            ...nextState,
-            kokoroSpeakerId: previousSpeaker >= 45 ? DEFAULT_KOKORO_SPEAKER_ID : previousSpeaker,
-          }
+        if (version < 8 && nextState && 'kokoroSpeakerId' in nextState) {
+          const { kokoroSpeakerId: _removed, ...rest } = nextState
+          nextState = rest
         }
         return nextState
       },

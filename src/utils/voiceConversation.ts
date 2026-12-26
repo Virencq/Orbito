@@ -1,5 +1,4 @@
-import { speakText, stopSpeaking } from './voiceRuntime'
-import { useAppStore } from '../stores/appStore'
+import { loadVoiceApiConfig, stopVoiceApiPlayback, synthesizeAndPlayVoice } from './voiceApi'
 
 export type VoiceConversationState =
   | 'inactive'
@@ -15,7 +14,7 @@ export interface VoiceConversationSnapshot {
   error?: string
 }
 
-const EVENT_NAME = 's-loop:voice-conversation-changed'
+const EVENT_NAME = 'orbito:voice-conversation-changed'
 let snapshot: VoiceConversationSnapshot = {
   active: false,
   state: 'inactive',
@@ -61,21 +60,25 @@ export const listenVoiceConversation = (
 
 export const endVoiceConversation = async () => {
   setVoiceConversation(false)
-  await stopSpeaking().catch(() => undefined)
+  stopVoiceApiPlayback()
 }
 
 export const speakVoiceConversationResponse = async (markdown: string) => {
   if (!snapshot.active) return false
-  const text = speechTextFromMarkdown(markdown)
+  const text = toSpeakableText(markdown)
   if (!text) {
     setVoiceConversationState('listening')
     return false
   }
+  const config = loadVoiceApiConfig()
+  if (!config.enabled) {
+    setVoiceConversation(false, 'error', 'Enable Voice API under Settings → Voice first.')
+    return false
+  }
   setVoiceConversationState('speaking')
   try {
-    // Prevent any pending OS/Web Speech utterance from overlapping Kokoro.
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel()
-    await speakText(text, 1, useAppStore.getState().kokoroSpeakerId)
+    await synthesizeAndPlayVoice(text, config, 1)
+    if (snapshot.active) setVoiceConversationState('listening')
     return true
   } catch (reason) {
     setVoiceConversation(false, 'error', String(reason))
@@ -83,24 +86,11 @@ export const speakVoiceConversationResponse = async (markdown: string) => {
   }
 }
 
-export const shouldInterruptVoicePlayback = (
-  mode: 'dictation' | 'conversation' | null,
-  conversation: VoiceConversationSnapshot,
-  playbackStartedAt: number,
-  cleanedInputLevel: number,
-  now = Date.now(),
-) =>
-  mode === 'conversation' &&
-  conversation.active &&
-  conversation.state === 'speaking' &&
-  now - playbackStartedAt >= 350 &&
-  cleanedInputLevel >= 0.025
-
 const EMOJI_SEQUENCE = /(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|\p{Extended_Pictographic})(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D(?:\p{Emoji_Presentation}|\p{Extended_Pictographic})(?:\uFE0F|\p{Emoji_Modifier})?)*)/gu
 
 export function toSpeakableText(markdown: string): string {
   return markdown
-    .replace(/```[\s\S]*?```/g, ' 代码块。 ')
+    .replace(/```[\s\S]*?```/g, ' code block. ')
     .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
@@ -112,7 +102,7 @@ export function toSpeakableText(markdown: string): string {
     .replace(/[*_~>|]/g, '')
     .replace(EMOJI_SEQUENCE, '')
     .replace(/[\u200D\uFE0E\uFE0F\u{E0020}-\u{E007F}]/gu, '')
-    .replace(/\n{2,}/g, '。')
+    .replace(/\n{2,}/g, '. ')
     .replace(/\s+/g, ' ')
     .trim()
 }

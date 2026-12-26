@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { AgentConversationMode, AgentMemoryEntry } from '../types/agent'
-import type { KokoroSpeakerId } from '../config/kokoroVoices'
 
 export interface PersistedAgentProfile {
   id: string
@@ -17,7 +16,7 @@ export interface PersistedAgentProfile {
 export async function syncAgentProfileFiles(
   agents: PersistedAgentProfile[],
   userProfile: string,
-  speakerId: KokoroSpeakerId,
+  speakerId?: number,
 ): Promise<void> {
   await Promise.all(
     agents.map((agent) =>

@@ -1,310 +1,246 @@
-import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, CheckCircle, Download, Mic, Square, Trash2, X } from 'lucide-react'
-import { VoiceRuntimeSettings } from './VoiceRuntimeSettings'
-import { useAppStore } from '../../stores/appStore'
+import { useEffect, useState } from 'react'
+import { CheckCircle, KeyRound, Mic, Trash2, Volume2 } from 'lucide-react'
 import {
-  cancelDictation,
-  cancelDictationModelDownload,
-  deleteDictationModel,
-  downloadDictationModel,
-  getDictationLevel,
-  getDictationStatus,
+  DEFAULT_VOICE_API_CONFIG,
+  deleteVoiceApiKey,
+  getVoiceApiKeyStatus,
   isTauriRuntime,
-  listenDictationDownloadProgress,
-  markDictationTestPassed,
-  publishVoiceInputStatus,
-  startDictation,
-  stopDictation,
-  verifyDictationModel,
-  type DictationDownloadProgress,
-  type VoiceInputStatus,
-} from '../../utils/voiceInput'
-
-const copy = {
-  en: {
-    title: 'Local voice input',
-    description: 'Speech is processed on this device. Temporary audio is removed after transcription; audio is never uploaded.',
-    browser: 'Voice input is available in the installed desktop app.',
-    compatible: 'Compatible',
-    unsupported: 'Not compatible',
-    model: 'Speech recognition engine',
-    download: 'Download model',
-    downloading: 'Downloading',
-    cancel: 'Cancel',
-    verify: 'Verify / repair',
-    remove: 'Delete model',
-    test: 'Microphone test',
-    testHint: 'Record a short sentence. The transcript stays in this settings page.',
-    startTest: 'Start test',
-    stopTest: 'Stop and transcribe',
-    testing: 'Transcribing…',
-    ready: 'Voice input is ready',
-    notReady: 'Complete the microphone test before using the chat microphone.',
-    transcript: 'Test transcript',
-    empty: 'No speech was recognized. Try speaking for a little longer.',
-  },
-}
-
-const formatBytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`
+  loadVoiceApiConfig,
+  saveVoiceApiConfig,
+  setVoiceApiKey,
+  stopVoiceApiPlayback,
+  synthesizeAndPlayVoice,
+  type VoiceApiConfig,
+} from '../../utils/voiceApi'
 
 export function VoiceInputSettings() {
-  const text = copy.en
-  const handsfreeEnabled = useAppStore((state) => state.handsfreeEnabled)
-  const setHandsfreeEnabled = useAppStore((state) => state.setHandsfreeEnabled)
-  const [status, setStatus] = useState<VoiceInputStatus | null>(null)
-  const [statusCheckComplete, setStatusCheckComplete] = useState(false)
-  const [progress, setProgress] = useState<DictationDownloadProgress | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  const [config, setConfig] = useState<VoiceApiConfig>(loadVoiceApiConfig)
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
+  const [hasApiKey, setHasApiKey] = useState(false)
+  const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [transcript, setTranscript] = useState('')
-  const [level, setLevel] = useState(0)
-
-  const refresh = async () => {
-    const next = await getDictationStatus()
-    setStatus(next)
-    publishVoiceInputStatus(next)
-    return next
-  }
+  const [testing, setTesting] = useState(false)
 
   useEffect(() => {
     if (!isTauriRuntime()) return
-    // Render the settings immediately. The native status command can be slow
-    // on some installed builds, so it must not block the entire page.
     let disposed = false
-    let unlisten: (() => void) | undefined
-    setStatusCheckComplete(true)
-    void refresh().catch((reason) => {
-      if (!disposed) setError(String(reason))
-    })
-
-    void listenDictationDownloadProgress(setProgress).then((dispose) => {
-      // The async listener registration may finish after this component unmounts.
-      if (disposed) dispose()
-      else unlisten = dispose
-    }).catch((reason) => {
-      if (!disposed) setError(String(reason))
-    })
+    void getVoiceApiKeyStatus()
+      .then((configured) => {
+        if (!disposed) setHasApiKey(configured)
+      })
+      .catch((reason) => {
+        if (!disposed) setError(String(reason))
+      })
     return () => {
       disposed = true
-      unlisten?.()
+      stopVoiceApiPlayback()
     }
   }, [])
 
-  useEffect(() => {
-    if (!status?.recording) {
-      setLevel(0)
-      return
-    }
+  const update = (patch: Partial<VoiceApiConfig>) => {
+    setConfig((prev) => {
+      const next = { ...prev, ...patch }
+      saveVoiceApiConfig(next)
+      return next
+    })
+  }
 
-    let disposed = false
-    let timer: number | undefined
-    // Schedule the next IPC poll only after the current one settles. A fixed
-    // interval can stack native calls when a busy device takes over 100 ms.
-    const poll = async () => {
-      try {
-        const nextLevel = await getDictationLevel()
-        if (!disposed) setLevel(nextLevel)
-      } catch {
-        if (!disposed) setLevel(0)
-      } finally {
-        if (!disposed) timer = window.setTimeout(() => { void poll() }, 100)
-      }
-    }
-    void poll()
-    return () => {
-      disposed = true
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [status?.recording])
-
-  useEffect(() => {
-    if (!status?.recording) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      void cancelDictation().finally(() => void refresh())
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [status?.recording])
-
-  const percent = useMemo(() => {
-    if (!progress?.totalBytes) return 0
-    return Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100))
-  }, [progress])
-
-  const run = async (name: string, operation: () => Promise<VoiceInputStatus>) => {
-    setBusy(name)
+  const saveKey = async () => {
     setError(null)
+    setStatus(null)
     try {
-      const next = await operation()
-      setStatus(next)
-      publishVoiceInputStatus(next)
+      await setVoiceApiKey(apiKeyDraft)
+      setHasApiKey(apiKeyDraft.trim().length > 0)
+      setApiKeyDraft('')
+      setStatus('Voice API key saved securely.')
     } catch (reason) {
       setError(String(reason))
-      await refresh().catch(() => undefined)
-    } finally {
-      setBusy(null)
     }
   }
 
-  const toggleTest = async () => {
+  const removeKey = async () => {
     setError(null)
-    if (status?.recording) {
-      setBusy('transcribing')
-      try {
-        const result = await stopDictation()
-        const cleaned = result.trim()
-        setTranscript(cleaned || text.empty)
-        if (cleaned) {
-          const next = await markDictationTestPassed()
-          setStatus(next)
-          publishVoiceInputStatus(next)
-        }
-      } catch (reason) {
-        setError(String(reason))
-        await refresh().catch(() => undefined)
-      } finally {
-        setBusy(null)
-      }
-      return
-    }
-    setBusy('recording')
+    setStatus(null)
     try {
-      setTranscript('')
-      const next = await startDictation()
-      setStatus(next)
+      await deleteVoiceApiKey()
+      setHasApiKey(false)
+      setStatus('Voice API key removed.')
     } catch (reason) {
       setError(String(reason))
-      await refresh().catch(() => undefined)
-    } finally {
-      setBusy(null)
     }
   }
 
-  if (!isTauriRuntime()) {
-    return <div className="m-8 rounded-lg border border-border bg-surface-secondary p-4 text-sm text-text-secondary">{text.browser}</div>
-  }
-
-  if (!statusCheckComplete) {
-    return <div role="status" className="m-8 rounded-lg border border-border bg-surface-secondary p-4 text-sm text-text-secondary">Checking voice support…</div>
+  const testTts = async () => {
+    setError(null)
+    setStatus(null)
+    setTesting(true)
+    try {
+      await synthesizeAndPlayVoice('Orbito Voice API is configured and working.', { ...config, enabled: true })
+      setStatus('Test audio played successfully.')
+    } catch (reason) {
+      setError(String(reason))
+    } finally {
+      setTesting(false)
+    }
   }
 
   return (
-    <div className="max-w-3xl mx-auto px-8 py-7 space-y-4">
-      <div className="settings-section flex items-center gap-4">
+    <div className="max-w-3xl mx-auto px-8 py-7 space-y-5">
+      <div className="settings-section flex items-start gap-4">
+        <div className="p-2.5 rounded-lg bg-accent-subtle text-accent"><Mic size={20} /></div>
         <div className="flex-1">
-          <h4 className="text-[15px] font-semibold text-text">Hands-free mode</h4>
-          <p className="mt-1 text-sm text-text-secondary">Continue voice conversations without repeatedly clicking the microphone.</p>
+          <h4 className="text-[15px] font-semibold text-text">Voice API (STT &amp; TTS)</h4>
+          <p className="mt-1.5 text-[13px] leading-5 text-text-secondary">
+            Built-in local speech models are excluded from Orbito. Connect an OpenAI-compatible audio API for speech-to-text and text-to-speech.
+          </p>
         </div>
-        <button type="button" role="switch" aria-checked={handsfreeEnabled} onClick={() => { const enabled = !handsfreeEnabled; setHandsfreeEnabled(enabled); window.dispatchEvent(new CustomEvent('orbito:handsfree-toggle', { detail: { enabled } })) }} className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${handsfreeEnabled ? 'bg-accent' : 'bg-surface-tertiary'}`}>
-          <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${handsfreeEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
+        <button
+          type="button"
+          role="switch"
+          aria-checked={config.enabled}
+          aria-label="Enable Voice API"
+          onClick={() => update({ enabled: !config.enabled })}
+          className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${config.enabled ? 'bg-accent' : 'bg-surface-tertiary'}`}
+        >
+          <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${config.enabled ? 'translate-x-6' : 'translate-x-1'}`} />
         </button>
       </div>
-      {!status && (
-        <div className="rounded-xl border border-border bg-surface p-5">
-          <h4 className="text-[15px] font-semibold text-text">Local dictation status unavailable</h4>
-          <p className="mt-2 text-sm leading-6 text-text-secondary">
-            Microphone dictation could not initialize in this build. Text-to-speech and its voice-library controls are shown below if available.
-          </p>
-          {error && <div role="alert" className="mt-3 break-words rounded-lg border border-border bg-surface-secondary p-3 text-xs text-text-tertiary">{error}</div>}
+
+      {!isTauriRuntime() && (
+        <div className="rounded-lg border border-border bg-surface-secondary p-4 text-sm text-text-secondary">
+          Voice API credentials and requests require the desktop app.
         </div>
       )}
-      {status && <>
-      <div className="settings-section bg-surface-secondary/55">
-        <div className="flex items-start gap-4">
-          <div className="p-2.5 rounded-lg bg-accent-subtle text-accent"><Mic size={20} /></div>
-          <div className="flex-1">
-            <h4 className="text-[15px] font-semibold text-text">{text.title}</h4>
-            <p className="mt-1.5 text-[13px] leading-5 text-text-secondary">{text.description}</p>
-            <div className="mt-3 flex items-center gap-2 text-xs font-semibold">
-              {status?.supported ? <CheckCircle size={15} className="text-green-500" /> : <AlertTriangle size={15} className="text-amber-500" />}
-              <span>{status?.supported ? text.compatible : text.unsupported}</span>
-              <span className="text-text-tertiary">· {status?.deviceSummary || '—'}</span>
-            </div>
-            {status?.compatibilityReason && <p className="mt-3 text-sm text-amber-600">{status.compatibilityReason}</p>}
-          </div>
-        </div>
-      </div>
 
-      <div className="settings-section">
-        <div className="flex items-center justify-between gap-4">
+      <div className="settings-section space-y-4">
+        <div>
+          <label className="block text-xs font-semibold text-text-secondary mb-1.5" htmlFor="voice-api-base-url">
+            API Base URL
+          </label>
+          <input
+            id="voice-api-base-url"
+            type="url"
+            value={config.baseUrl}
+            onChange={(e) => update({ baseUrl: e.target.value })}
+            placeholder={DEFAULT_VOICE_API_CONFIG.baseUrl}
+            className="w-full rounded-lg border border-border bg-surface-secondary px-3 py-2 text-sm text-text outline-none focus:border-accent"
+          />
+          <p className="mt-1 text-[11px] text-text-tertiary">
+            Uses <code>/audio/transcriptions</code> (STT) and <code>/audio/speech</code> (TTS). HTTPS required (or HTTP for localhost).
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <h4 className="font-semibold text-text">{text.model}</h4>
-            <p className="mt-1 text-xs text-text-tertiary">
-              {status?.modelName || 'Speech recognition engine'}{status?.modelBytes ? ` · ${formatBytes(status.modelBytes)}` : ''}
-            </p>
+            <label className="block text-xs font-semibold text-text-secondary mb-1.5" htmlFor="voice-stt-model">
+              STT Model
+            </label>
+            <input
+              id="voice-stt-model"
+              type="text"
+              value={config.sttModel}
+              onChange={(e) => update({ sttModel: e.target.value })}
+              placeholder="whisper-1"
+              className="w-full rounded-lg border border-border bg-surface-secondary px-3 py-2 text-sm text-text outline-none focus:border-accent"
+            />
           </div>
-          {status?.modelVerified && <CheckCircle size={20} className="text-green-500" />}
+          <div>
+            <label className="block text-xs font-semibold text-text-secondary mb-1.5" htmlFor="voice-language">
+              Language (optional)
+            </label>
+            <input
+              id="voice-language"
+              type="text"
+              value={config.language}
+              onChange={(e) => update({ language: e.target.value })}
+              placeholder="en"
+              className="w-full rounded-lg border border-border bg-surface-secondary px-3 py-2 text-sm text-text outline-none focus:border-accent"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text-secondary mb-1.5" htmlFor="voice-tts-model">
+              TTS Model
+            </label>
+            <input
+              id="voice-tts-model"
+              type="text"
+              value={config.ttsModel}
+              onChange={(e) => update({ ttsModel: e.target.value })}
+              placeholder="tts-1"
+              className="w-full rounded-lg border border-border bg-surface-secondary px-3 py-2 text-sm text-text outline-none focus:border-accent"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text-secondary mb-1.5" htmlFor="voice-tts-voice">
+              TTS Voice
+            </label>
+            <input
+              id="voice-tts-voice"
+              type="text"
+              value={config.ttsVoice}
+              onChange={(e) => update({ ttsVoice: e.target.value })}
+              placeholder="alloy"
+              className="w-full rounded-lg border border-border bg-surface-secondary px-3 py-2 text-sm text-text outline-none focus:border-accent"
+            />
+          </div>
         </div>
+      </div>
 
-        {(busy === 'download' || status?.downloadInProgress) && (
-          <div className="mt-5">
-            <div className="mb-2 flex justify-between text-xs text-text-secondary">
-              <span>{text.downloading}</span><span>{percent}%</span>
-            </div>
-            <div className="h-2 overflow-hidden rounded-full bg-surface-tertiary">
-              <div className="h-full bg-accent transition-all" style={{ width: `${percent}%` }} />
-            </div>
+      <div className="settings-section space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRound size={16} className="text-text-tertiary" />
+            <h4 className="font-semibold text-sm text-text">API Key</h4>
           </div>
-        )}
-
-        <div className="mt-5 flex flex-wrap gap-3">
-          {!status?.modelVerified && !status?.downloadInProgress && (
-            <button className="px-3.5 py-2 rounded-lg bg-accent text-accent-foreground text-[13px] font-semibold flex items-center gap-2" disabled={!!busy || !status?.supported} onClick={() => void run('download', downloadDictationModel)}>
-              <Download size={16} /> {text.download}
-            </button>
+          {hasApiKey && (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-green-600">
+              <CheckCircle size={14} /> Saved in OS credential store
+            </span>
           )}
-          {(busy === 'download' || status?.downloadInProgress) && (
-            <button className="px-3.5 py-2 rounded-lg border border-border bg-surface-secondary text-[13px] font-semibold flex items-center gap-2" onClick={() => void cancelDictationModelDownload()}>
-              <X size={16} /> {text.cancel}
-            </button>
-          )}
-          {status?.modelInstalled && !status.modelName.startsWith('Windows SAPI') && (
-            <button className="px-3.5 py-2 rounded-lg border border-border bg-surface-secondary text-[13px] font-semibold" disabled={!!busy} onClick={() => void run('verify', verifyDictationModel)}>
-              {text.verify}
-            </button>
-          )}
-          {status?.modelInstalled && !status.modelName.startsWith('Windows SAPI') && (
-            <button className="px-3.5 py-2 rounded-lg text-red-500 hover:bg-red-500/10 text-[13px] font-semibold flex items-center gap-2" disabled={!!busy} onClick={() => void run('delete', deleteDictationModel)}>
-              <Trash2 size={15} /> {text.remove}
+        </div>
+        <div className="flex gap-2">
+          <input
+            type="password"
+            value={apiKeyDraft}
+            onChange={(e) => setApiKeyDraft(e.target.value)}
+            placeholder={hasApiKey ? 'Enter new key to replace…' : 'sk-…'}
+            className="flex-1 rounded-lg border border-border bg-surface-secondary px-3 py-2 text-sm text-text outline-none focus:border-accent"
+          />
+          <button
+            type="button"
+            disabled={!isTauriRuntime() || !apiKeyDraft.trim()}
+            onClick={() => void saveKey()}
+            className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
+          >
+            Save key
+          </button>
+          {hasApiKey && (
+            <button
+              type="button"
+              disabled={!isTauriRuntime()}
+              onClick={() => void removeKey()}
+              className="rounded-lg border border-border px-3 py-2 text-xs text-text-secondary hover:bg-surface-hover disabled:opacity-40"
+              title="Remove stored API key"
+            >
+              <Trash2 size={14} />
             </button>
           )}
         </div>
       </div>
 
-      <div className="settings-section">
-        <h4 className="font-semibold text-text">{text.test}</h4>
-        <p className="mt-1 text-sm text-text-secondary">{text.testHint}</p>
-        {status?.recording && (
-          <div className="mt-5 flex items-center gap-1 h-10" aria-label="Microphone input level">
-            {Array.from({ length: 16 }, (_, index) => (
-              <span key={index} className="w-1.5 rounded-full bg-accent transition-all" style={{ height: `${6 + Math.max(0.08, level) * (10 + (index % 5) * 5)}px` }} />
-            ))}
-          </div>
-        )}
-        {transcript && (
-          <div className="mt-4 rounded-lg border border-border bg-surface-secondary p-3 text-sm text-text">
-            <span className="block mb-1 text-xs font-bold text-text-tertiary">{text.transcript}</span>
-            {transcript}
-          </div>
-        )}
+      <div className="flex items-center gap-3">
         <button
-          className={`mt-5 px-3.5 py-2 rounded-lg text-[13px] font-semibold flex items-center gap-2 ${status?.recording ? 'bg-red-500 text-white' : 'bg-accent text-accent-foreground'}`}
-          disabled={!!busy || !status?.modelVerified || !status?.supported}
-          onClick={() => void toggleTest()}
+          type="button"
+          disabled={!isTauriRuntime() || testing}
+          onClick={() => void testTts()}
+          className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-4 py-2 text-xs font-semibold text-text hover:bg-surface-hover disabled:opacity-40"
         >
-          {status?.recording ? <Square size={15} fill="currentColor" /> : <Mic size={16} />}
-          {busy === 'transcribing' ? text.testing : status?.recording ? text.stopTest : text.startTest}
+          <Volume2 size={14} />
+          {testing ? 'Playing test…' : 'Test TTS'}
         </button>
+        {status && <span className="text-xs text-green-600">{status}</span>}
+        {error && <span role="alert" className="text-xs text-red-500">{error}</span>}
       </div>
-
-      {error && <div role="alert" className="rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-500">{error}</div>}
-      <div className={`rounded-lg border px-4 py-3 text-sm font-semibold ${status?.modelVerified && status?.testPassed ? 'border-green-500/20 bg-green-500/10 text-green-600' : 'border-amber-500/20 bg-amber-500/10 text-amber-600'}`}>
-        {status?.modelVerified && status?.testPassed ? text.ready : text.notReady}
-      </div>
-      </>}
-      <VoiceRuntimeSettings />
     </div>
   )
 }
