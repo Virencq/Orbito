@@ -181,6 +181,9 @@ async function executeTask(
         output += delta
       },
       onSubagent: (update) => reportRunWorker(task.id, session.id, update),
+      onNotice: (notice) => {
+        if (notice.description) output += (output ? '\n' : '') + `[${notice.title}] ${notice.description}`
+      },
       onToolApproval: (request) => onApproval?.(request, session.id),
     })
 
@@ -198,15 +201,22 @@ async function executeTask(
     if (result.error && !result.unfinishedWorkers) throw new Error(result.error)
     const workers = useRunRosters.getState()[task.id]?.workers ?? []
     const unfinished = Math.max(result.unfinishedWorkers ?? 0, unfinishedWorkerCount(workers))
+    if (unfinished === 0) {
+      endRunRoster(task.id, session.id)
+      activeProjectRunSessions.delete(task.id)
+      await JCode.deleteSession(session.id).catch(() => {})
+    }
     return {
       content: output || result.text || '',
-      swarmBlocker: unfinished ? `JCode coordinator ended with ${unfinished} worker(s) still running or requiring action. Review partial results before resuming; completion is unconfirmed.` : undefined,
+      swarmBlocker: unfinished ? `JCode coordinator ended with ${unfinished} worker(s) still running or requiring action. The session was kept open for inspection; review partial results before resuming.` : undefined,
     }
-  } finally {
-    unsubscribe()
+  } catch (error) {
     endRunRoster(task.id, session.id)
     activeProjectRunSessions.delete(task.id)
     await JCode.deleteSession(session.id).catch(() => {})
+    throw error
+  } finally {
+    unsubscribe()
   }
 }
 

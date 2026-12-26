@@ -11,7 +11,9 @@ type Notice = Parameters<NonNullable<StreamHandlers['onNotice']>>[0]
 const MAX_ROOTS = 64
 const sessions = new Map<string, Map<string, Snapshot>>()
 export function forgetRoster(root: string) {
-  sessions.delete(root)
+  for (const key of Array.from(sessions.keys())) {
+    if (key === root || key.startsWith(`${root}::`)) sessions.delete(key)
+  }
   const current = useNativeRosters.getState()
   if (current[root]) {
     const remaining = { ...current }
@@ -21,10 +23,11 @@ export function forgetRoster(root: string) {
 }
 
 export function workerPart(root: string, sessionID: string, messageID: string, update: WorkerUpdate): ToolPart {
-  const roster = sessions.get(root) ?? new Map<string, Snapshot>()
-  sessions.delete(root)
-  sessions.set(root, roster)
-  if (sessions.size > MAX_ROOTS) sessions.delete(sessions.keys().next().value!)
+  const key = `${root}::${sessionID}::${messageID}`
+  const roster = sessions.get(key) ?? new Map<string, Snapshot>()
+  sessions.delete(key)
+  sessions.set(key, roster)
+  if (sessions.size > MAX_ROOTS * 2) sessions.delete(sessions.keys().next().value!)
   const previous = roster.get(update.sessionId)
   // Omitted fields are unchanged, explicit null clears a label. State replaces
   // the full prior state so a reactivated worker loses its old stop reason.
@@ -40,8 +43,10 @@ export function workerPart(root: string, sessionID: string, messageID: string, u
     args: { workerId: update.sessionId, name: next.title, description: next.description,
       rosterState, stopReason, startedAt: next.startedAt },
     state: rosterState === 'running' ? { status: 'running' }
-      : stopReason === 'error' ? { status: 'error', error: 'Worker reported an error' }
-      : stopReason === 'end_turn' ? { status: 'completed' } : { status: 'pending' },
+      : stopReason === 'error' || stopReason === 'refusal' ? { status: 'error', error: next.description || `Worker stopped (${stopReason})` }
+      : stopReason === 'cancelled' ? { status: 'error', error: 'Worker was cancelled' }
+      : stopReason === 'end_turn' || stopReason === 'max_tokens' ? { status: 'completed' }
+      : { status: 'pending' },
   }
 }
 
@@ -109,7 +114,9 @@ export function reportNativeNotice(root: string, notice: Notice) {
 export function markNativeRosterClosed(root: string, reason?: string) {
   // Retain the final observed snapshot, but never pretend a running worker
   // remained live or completed successfully after its ACP connection was lost.
-  sessions.delete(root)
+  for (const key of Array.from(sessions.keys())) {
+    if (key === root || key.startsWith(`${root}::`)) sessions.delete(key)
+  }
   if (!useNativeRosters.getState()[root]) return
   if (reason) reportNativeNotice(root, { title: 'JCode connection closed', description: reason, severity: 'warning' })
   updateNativeRoster(root, previous => previous.connected ? { ...previous, connected: false } : previous)

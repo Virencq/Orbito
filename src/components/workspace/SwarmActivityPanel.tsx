@@ -12,9 +12,12 @@ export function isNativeSubagent(part: ToolPart): boolean {
 /** A spawn request is not a worker; only a roster event confirms worker identity. */
 export function isSwarmSpawnAttempt(part: ToolPart): boolean {
   const name = (part.tool || part.name || '').toLowerCase()
+  const title = (part.name || '').toLowerCase()
   const args = part.args as { action?: unknown } | undefined
-  if (['subagent', 'run_subagent', 'delegate_task', 'delegate_parallel'].includes(name) || part.name === 'Run subagent') return true
-  return (name === 'swarm' || name === 'coordinating agents' || part.name?.toLowerCase() === 'coordinating agents') && args?.action === 'spawn'
+  if (['subagent', 'run_subagent', 'spawn_agent', 'delegate_task', 'delegate_parallel'].includes(name) || title === 'run subagent') return true
+  if (name.includes('spawn_agent') || name.includes('delegate_')) return true
+  const action = typeof args?.action === 'string' ? args.action.toLowerCase() : undefined
+  return (name === 'swarm' || name.endsWith('__swarm') || name === 'coordinating agents' || title === 'coordinating agents') && action === 'spawn'
 }
 
 interface SwarmActivityPanelProps {

@@ -388,20 +388,11 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
   };
 }
 
-// Swarm is a JCode TUI effort preset, not an ACP provider effort value.
 function projectDelegation(mode: 'automatic' | 'swarm') {
-  const modeHint = mode === 'swarm'
-    ? 'Use native JCode swarms for independent work when available.'
-    : 'For two or more substantial independent analyses, use native JCode delegation by default when available; assign distinct lanes before starting substantive analysis. For simple tasks or cheap deterministic extraction, use direct tools instead. If delegation is unavailable, state the blocker; proceed directly only if the user allows it.'
-  return modeHint + ' Use distinct named native lanes for independent parallel assignments (one spawn per requested worker; group related subtasks within its lane). Keep configured model/provider inheritance. Respect permissions, await and consolidate verified worker reports, and recover only unfinished work. A successful spawn or wait is not a verified result. Verify distinct session IDs after each spawn; never count multiple roles in one session as separate workers. For swarm members use native swarm await_members with actual worker session IDs, not bg wait or guessed await-session IDs. Check the native tool schema. An asynchronous await acknowledgement is not a bg task or a report: use native completion notifications and read worker messages. On a missing await-session ID, never retry that ID; read swarm messages and inspect status once. If an idle worker has not supplied its requested deliverable (including a bare Done), request the specific missing report once via native swarm messaging, then report any remaining gap. Do not spawn duplicates, substitute your own results, or claim success from idle status alone. Finish once with verified reports and explicit outstanding items.'
+  return mode === 'swarm'
+    ? 'Use JCode\'s built-in swarm mode to delegate independent work when available, verify worker outputs before summarizing, and report any blockers or incomplete workers clearly.'
+    : 'For substantial independent work, use JCode\'s built-in delegation when available; handle straightforward tasks directly. Verify outputs before reporting completion.'
 }
-
-const taskGuidance = [
-  'For ordinary shell/background operations (not swarm member awaits) use bg action="list" status_filter="running" session_only=true to identify the intended live task. Use its exact task_id for wait or cancel. Keep worker IDs separate; never pass await-session references to bg.',
-  'If multiple tasks match, resolve by purpose or ask. Never guess or default to latest. Cancel only when needed, one task_id per cancel call, never task_ids. Recheck remaining targets before cancelling.',
-  'After a shell or file operation hangs, retry only once with a materially different method. Count failures by underlying operation and target, not tool name; switching shells or wrappers does not reset the retry budget. After two failures checkpoint the blocker and move to independent work. On Windows prefer PowerShell over Bash for Windows paths; test local and network paths separately. For Office/PDF files enumerate once, use an available native parser in batches, and stage a read-only local copy once only if needed; never pass raw binary to the model. On Windows use explicit UTF-8 output. Do not generate repeated per-slide scripts or retry the same extraction through different wrappers. Parallelize independent document analyses after extraction; distinguish text-only evidence from visual inspection. If parsing still fails, record the file and blocker and continue independent work. Preserve MCP credentials; diagnose before reconnecting. Checkpoint verified work before ending a bounded cycle. Never automatically replay uncertain writes.',
-  'Before using an unfamiliar tool, check the exposed schema, permitted action and required argument types. Never retry a missing ID or assume success. Check available results once and report any unconfirmed outcome. Supply integer arguments as JSON numbers (100), never strings ("100"). On validation failure correct the rejected field once; never repeat the same invalid payload. On permission or authentication failure, stop that operation and report the blocker; do not switch wrappers to bypass access checks.',
-].join(' ')
 
 // New chats can bypass project context. Distinguish app records from folders
 // without changing the direct prompt for unrelated requests.
@@ -409,8 +400,6 @@ function duplicateProjectContext(text: string) {
   if (!/\b(?:duplicate[ds]?|merge|deduplicate)\b.{0,60}\bprojects?\b|\bprojects?\b.{0,60}\b(?:duplicate[ds]?|merge|deduplicate)\b/i.test(text)) return ''
   return 'For duplicate project cards in Orbito, direct the user to Projects → Merge duplicates to review the originals and merge selected imports. Do not search or modify filesystem folders or MCP servers for app records. If the target is unclear, clarify before using tools.'
 }
-
-import { smartPromptEnabled, resolveSmartPrompt } from './smartPrompt'
 
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<JCodePromptResult> {
   // Centralize global instruction injection so every JCode prompt path uses the
@@ -432,21 +421,12 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   }
 
   const projectContext = duplicateProjectContext(text)
-  const smartEnabled = (!options.directInput || !!options.executionMode) && smartPromptEnabled()
-  const smartContext = smartEnabled ? resolveSmartPrompt(text) : ''
-  const windowsWorkspace = smartEnabled && /^[a-z]:[\\\\/]|^\\\\\\\\/i.test(options.workspaceDir ?? '')
-    ? 'Windows workspace: prefer PowerShell and native document parsers. For slow or remote files, stage one read-only local copy before parsing; never feed binary data to the model. Resume from saved registers and checkpoints when requested.' : ''
   const promptSections = [
-    options.directInput ? '' : 'ORBITO COMMUNICATION STYLE — Keep user-facing responses concise and outcome-oriented. Do not narrate private reasoning, repeat plans, or announce every tool operation. Execute straightforward tasks directly. Use brief progress updates only at meaningful milestones, when a decision is needed, or when blocked. Keep tool activity visible through the activity UI. On completion, summarize results, changed files, verification performed, and unresolved issues. Explain errors clearly; never claim unverified success.',
     globalInstructions
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
     options.systemPrompt?.trim() || '',
     projectContext,
-    smartContext ? 'LOCAL INTENT HINT (user request remains authoritative): ' + smartContext : '',
-    windowsWorkspace,
-    smartEnabled && options.executionMode ? 'For resumed work, read the existing task register first. Record source references, calculation inputs, unresolved discrepancies and acceptance evidence before marking tasks complete. Distinguish invoices from verified outstanding balances and proposed schedules from created schedules. Recalculate percentages, totals and counts from stated inputs; flag inconsistent source values rather than silently reconciling them. Never label registers fully verified while material discrepancies remain. Verify tool schemas before invoking unfamiliar tools. Checkpoint after each completed independent lane; do not repeat completed discovery.' : '',
-    !options.directInput || options.executionMode || projectContext ? taskGuidance : '',
     options.executionMode ? projectDelegation(options.executionMode) : '',
     text,
   ].filter(Boolean)

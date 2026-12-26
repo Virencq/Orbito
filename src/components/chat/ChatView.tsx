@@ -678,8 +678,10 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         }
 
         flushPendingText(sid)
-        streamUnsubsRef.current.get(pid!)?.()
-        streamUnsubsRef.current.delete(pid!)
+        if (!result.unfinishedWorkers || editId) {
+          streamUnsubsRef.current.get(pid!)?.()
+          streamUnsubsRef.current.delete(pid!)
+        }
 
         if (!current()) return
         if (result.error) {
