@@ -555,6 +555,60 @@ describe('session-scoped native activity', () => {
 })
 
 
+it.each([
+  { status: 'completed', expectError: true },
+  { status: 'failed', expectError: false },
+  { status: 'denied', expectError: false },
+  { status: 'pending', expectError: true },
+])('handles spawn status $status without closing a live session', async ({ status, expectError }) => {
+  vi.resetModules()
+  let callback!: (event: any) => void
+  listenMock.mockReset().mockImplementation(async (_name: string, handler: (event: any) => void) => {
+    callback = handler
+    return unlistenMock
+  })
+  invokeMock.mockReset().mockImplementation(async (command: string) => {
+    if (command === 'jcode_read_global_instructions') return { content: '' }
+    if (command === 'jcode_prompt') return 42
+  })
+  const { prompt } = await import('../src/utils/jcodeClient')
+  const response = prompt('root', 'Audit independently', { executionMode: 'swarm' })
+  await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+  const update = (body: any, sessionId = 'root') => callback({ payload: {
+    sessionId: 'root', event: { method: 'session/update', params: { sessionId, update: body } },
+  } })
+  update({ sessionUpdate: 'tool_call', toolCallId: 's1', title: 'Coordinating agents' })
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 's1', rawInput: { action: 'SPAWN' }, status })
+  callback({ payload: { sessionId: 'root', event: { id: 42, result: { stopReason: 'end_turn' } } } })
+  const result = await response
+  expect(Boolean(result.error)).toBe(expectError)
+  if (expectError) expect(result.sessionUsable).toBe(true)
+  expect(invokeMock).not.toHaveBeenCalledWith('jcode_close_session', expect.anything())
+})
+
+it('ignores worker identities from a different coordinator scope', async () => {
+  vi.resetModules()
+  let callback!: (event: any) => void
+  listenMock.mockReset().mockImplementation(async (_name: string, handler: (event: any) => void) => {
+    callback = handler
+    return unlistenMock
+  })
+  invokeMock.mockReset().mockImplementation(async (command: string) => {
+    if (command === 'jcode_read_global_instructions') return { content: '' }
+    if (command === 'jcode_prompt') return 42
+  })
+  const { prompt } = await import('../src/utils/jcodeClient')
+  const { useNativeRosters } = await import('../src/utils/swarmRoster')
+  const response = prompt('root', 'Work')
+  await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+  callback({ payload: { sessionId: 'root', event: { method: 'session/update', params: {
+    sessionId: 'other', update: { sessionUpdate: 'subagent_update', sessionId: 'foreign-worker', state: { state: 'running' } },
+  } } } })
+  callback({ payload: { sessionId: 'root', event: { id: 42, result: { stopReason: 'end_turn' } } } })
+  await expect(response).resolves.toEqual({ text: '' })
+  expect(useNativeRosters.getState().root?.workers ?? []).toHaveLength(0)
+})
+
 it('does not accept a spawn request as a confirmed native worker', async () => {
   vi.resetModules()
   let callback!: (event: any) => void

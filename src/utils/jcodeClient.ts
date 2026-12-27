@@ -56,6 +56,8 @@ export interface JCodePromptResult {
   error?: string;
   /** Native workers blocked dispatch or were unfinished when the coordinator ended. */
   unfinishedWorkers?: number;
+  /** The coordinator ended its turn and its ACP session remains usable. */
+  sessionUsable?: boolean;
 }
 
 export interface JCodePromptOptions {
@@ -449,7 +451,7 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   })
 
   const result = await dispatchPrompt(sessionId, finalPrompt, options)
-  if (!result.error && !closingSessions.has(sessionId)) {
+  if ((!result.error || result.sessionUsable) && !closingSessions.has(sessionId)) {
     sentSessionContext.set(sessionId, { globalInstructions, systemPrompt, executionMode })
   } else if (result.error) {
     sentSessionContext.delete(sessionId)
@@ -472,6 +474,7 @@ function ensureCompletionRouter(): Promise<() => void> {
       // The same single Tauri listener also completes active prompt requests.
       const update = rpc?.method === 'session/update' ? rpc.params?.update ?? rpc.params : undefined
       const kind = update?.sessionUpdate || update?.type
+      if (kind === 'subagent_update' && rpc.params?.update && rpc.params.sessionId && rpc.params.sessionId !== root) return
       if (!closingSessions.has(root)) {
         if (kind === 'subagent_update' && typeof update.sessionId === 'string') {
           reportNativeWorker(root, update)
@@ -501,7 +504,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   let dispatched = false
   let nativeRequestId: number | undefined
   let missingSwarmAwait = false
-  let spawnRequested = false
+  const spawnCalls = new Map<string, { spawn: boolean; status?: string; coordinator: boolean }>()
   const observedWorkers = new Set<string>()
   const earlyResponses = new Map<number, any>()
   let deadline: ReturnType<typeof setTimeout> | undefined
@@ -546,13 +549,23 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       if (rpc?.method === 'session/update') {
         const params = rpc.params
         const update = params?.update ?? params
+        if (params?.sessionId && params.sessionId !== sessionId && (params.update || update?.sessionUpdate !== 'subagent_update')) return
         if (update?.sessionUpdate === 'subagent_update' && typeof update.sessionId === 'string') {
           observedWorkers.add(update.sessionId)
         }
-        if ((!params?.sessionId || params.sessionId === sessionId) && update?.sessionUpdate === 'tool_call') {
-          const name = String(update.title || update.name || update.toolName || '').toLowerCase()
-          const args = update.rawInput ?? update.arguments ?? update.args
-          if ((name.includes('swarm') || name === 'coordinating agents') && args?.action === 'spawn') spawnRequested = true
+        if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
+          const id = update.toolCallId ?? update.id ?? ''
+          if (typeof id === 'string') {
+            const previous = spawnCalls.get(id)
+            const names = [update.toolName, update.name, update.title].map(value => String(value ?? '').trim().toLowerCase())
+            const args = update.rawInput ?? update.arguments ?? update.args
+            const action = typeof args?.action === 'string' ? args.action.trim().toLowerCase() : ''
+            const namedSpawn = names.some(name => /(?:^|[._ -])(?:spawn_agent|delegate_\w+)(?:$|[._ -])/.test(name))
+            const coordinator = names.some(name => name === 'swarm' || name.endsWith('__swarm') || name === 'coordinating agents') || Boolean(previous?.coordinator)
+            const spawn = namedSpawn || (coordinator && action === 'spawn') || Boolean(previous?.spawn)
+            if (spawn || coordinator) spawnCalls.set(id, { spawn, coordinator, status: update.error || update.rawOutput?.error || update.rawOutput?.isError
+              ? 'failed' : update.status?.toLowerCase() ?? previous?.status })
+          }
         }
         // Only coordinator tool failures affect the current coordinator turn.
         // Child updates and unrelated RPC results cannot set this flag.
@@ -579,6 +592,9 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
         const awaitDiagnostic = missingSwarmAwait
           ? 'JCode could not find a swarm await reference. Do not retry that ID. Check native worker messages for the actual reports; idle status does not confirm a deliverable.'
           : ''
+        const unverifiedSpawn = observedWorkers.size === 0 && [...spawnCalls.values()].some(
+          call => call.spawn && !['failed', 'denied', 'rejected', 'cancelled', 'canceled', 'error'].includes(call.status ?? ''),
+        )
         if (reason === 'end_turn' && unfinished > 0) {
           // Native coordinator ended without reconciling its live workers.
           // Do not start another prompt or silently report successful completion.
@@ -588,10 +604,10 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
             severity: 'warning',
           })
           finish({ text: '', error: `JCode ended with ${unfinished} unfinished worker(s). Output may be partial.`, unfinishedWorkers: unfinished })
-        } else if (reason === 'end_turn' && (missingSwarmAwait || (spawnRequested && observedWorkers.size === 0))) {
+        } else if (reason === 'end_turn' && (missingSwarmAwait || unverifiedSpawn)) {
           const diagnostic = missingSwarmAwait ? awaitDiagnostic : 'Spawn was requested but no native worker identity was reported.'
           reportNativeNotice(sessionId, { title: 'Incomplete native delegation', description: diagnostic + ' Worker reports remain unverified.', severity: 'warning' })
-          finish({ text: '', error: 'Native delegation could not be verified. Output may be partial. ' + diagnostic })
+          finish({ text: '', sessionUsable: true, error: 'Native delegation could not be verified. Output may be partial. ' + diagnostic })
         } else {
           // end_turn confirms the coordinator stopped, not that work was verified.
           finish(reason === 'end_turn'

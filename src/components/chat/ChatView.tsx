@@ -688,9 +688,9 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             }
           }
         }
-        if (!result.error && contextPayload) {
+        if ((!result.error || result.sessionUsable) && contextPayload) {
           sentContextByPidRef.current.set(pid!, contextPayload)
-        } else if (result.error) {
+        } else if (result.error && !result.sessionUsable) {
           sentContextByPidRef.current.delete(pid!)
         }
 
@@ -707,7 +707,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           // An early coordinator end is not a broken ACP connection. Keep
           // native workers attached so their late status and reports can arrive.
           // An edited turn must still roll back its uncommitted runtime.
-          if (!result.unfinishedWorkers || editId) {
+          if ((!result.unfinishedWorkers && !result.sessionUsable) || editId) {
             useAppStore.getState().setSessionPiId(sid, undefined)
             if (pid) void JCode.deleteSession(pid).catch(() => {})
           }
