@@ -84,9 +84,7 @@ pub fn jcode_save_global_instructions(content: String) -> Result<GlobalInstructi
         return Err("Global instructions must be 1 MB or smaller".to_string());
     }
     let path = global_instructions_path()?;
-    let parent = path.parent().ok_or_else(|| "Invalid global instructions path".to_string())?;
-    fs::create_dir_all(parent).map_err(|error| format!("Could not create .jcode directory: {error}"))?;
-    fs::write(&path, content.as_bytes()).map_err(|error| format!("Could not save global instructions: {error}"))?;
+    crate::jcode_acp::write_private_file(&path, content.as_bytes())?;
 
     // Invalidate explicitly: a save can replace a file with same-length
     // contents within the filesystem's timestamp resolution.

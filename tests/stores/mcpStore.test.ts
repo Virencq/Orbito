@@ -191,4 +191,24 @@ describe('mcpStore', () => {
     expect(status?.tools).toHaveLength(1)
     expect(status?.tools[0].name).toBe('read')
   })
+
+  it('updates existing server instead of duplicating when addServer receives the same name', () => {
+    useMCPStore.getState().addServer({ name: 'dup', type: 'stdio', command: 'node', args: ['a.mjs'] })
+    useMCPStore.getState().addServer({ name: 'dup', type: 'stdio', command: 'node', args: ['b.mjs'] })
+
+    const servers = useMCPStore.getState().servers
+    expect(servers).toHaveLength(1)
+    expect(servers[0].args).toEqual(['b.mjs'])
+  })
+
+  it('does not spawn a duplicate Rust stdio process for nativeConfigured servers', async () => {
+    useMCPStore.getState().addServer({
+      name: 'native', type: 'stdio', command: 'node', args: ['srv.mjs'], nativeConfigured: true,
+    })
+
+    await useMCPStore.getState().connectServer('native')
+
+    expect(invoke).not.toHaveBeenCalledWith('mcp_connect', expect.anything())
+    expect(useMCPStore.getState().serverStatuses.native?.status).toBe('configured')
+  })
 })

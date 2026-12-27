@@ -40,3 +40,23 @@ it('detaches and rescans after successful removal', async () => {
   expect(detach).toHaveBeenCalledWith('agent', 'demo')
   expect(useSkillStore.getState().skills).toEqual([])
 })
+
+it('persists toggleSkill to JCode config and reverts on error', async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(['demo'])
+  await useSkillStore.getState().toggleSkill('demo')
+  expect(invoke).toHaveBeenCalledWith('jcode_set_skill_disabled', { name: 'demo', disabled: true })
+  expect(useSkillStore.getState().skills[0].enabled).toBe(false)
+
+  vi.mocked(invoke).mockRejectedValueOnce(new Error('write failed'))
+  await useSkillStore.getState().toggleSkill('demo')
+  expect(useSkillStore.getState().skills[0].enabled).toBe(false)
+  expect(useSkillStore.getState().scanError).toContain('write failed')
+})
+
+it('uses JCode disabled_skills as source of truth during refreshSkills', async () => {
+  vi.mocked(invoke)
+    .mockResolvedValueOnce([{ name: 'demo', description: '', content: '', body: '', path: skill.location, emoji: '', version: '' }])
+    .mockResolvedValueOnce(['demo'])
+  await useSkillStore.getState().refreshSkills()
+  expect(useSkillStore.getState().skills[0].enabled).toBe(false)
+})

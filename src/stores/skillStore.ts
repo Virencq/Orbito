@@ -67,7 +67,7 @@ interface SkillState {
   addSkill: (name: string, description: string, content: string) => Promise<void>;
   updateSkill: (name: string, updates: Partial<SkillInfo>) => void;
   removeSkill: (name: string) => Promise<void>;
-  toggleSkill: (name: string) => void;
+  toggleSkill: (name: string) => Promise<void>;
   addPath: (path: string) => void;
   removePath: (path: string) => void;
   refreshSkills: () => Promise<void>;
@@ -139,20 +139,39 @@ export const useSkillStore = create<SkillState>()(
         await get().refreshSkills();
       },
 
-      toggleSkill: (name) => {
+      toggleSkill: async (name) => {
         const current = get().skills.find((s) => s.name === name);
-        const newEnabled = !current?.enabled;
-        // Update pref
+        if (!current) return;
+        const previousEnabled = current.enabled;
+        const newEnabled = !previousEnabled;
+        // Update optimistically for responsive UI
         set((state) => ({
           skillPrefs: {
             ...state.skillPrefs,
             [name]: { ...state.skillPrefs[name], enabled: newEnabled },
           },
-          // Also update in-memory for responsive UI
           skills: state.skills.map((s) =>
             s.name === name ? { ...s, enabled: newEnabled } : s
           ),
+          scanError: null,
         }));
+        try {
+          await invoke<string[]>('jcode_set_skill_disabled', { name, disabled: !newEnabled });
+        } catch (error) {
+          set((state) => ({
+            skillPrefs: {
+              ...state.skillPrefs,
+              [name]: { ...state.skillPrefs[name], enabled: previousEnabled },
+            },
+            skills: state.skills.map((s) =>
+              s.name === name ? { ...s, enabled: previousEnabled } : s
+            ),
+            scanError:
+              error instanceof Error
+                ? `Failed to update skill state in JCode: ${error.message}`
+                : 'Failed to update skill state in JCode.',
+          }));
+        }
       },
 
       addPath: (path) => {
@@ -185,6 +204,16 @@ export const useSkillStore = create<SkillState>()(
             return;
           }
 
+          let nativeDisabled: Set<string> | null = null;
+          try {
+            const list = await invoke<unknown>('jcode_get_disabled_skills');
+            if (Array.isArray(list)) {
+              nativeDisabled = new Set(list.filter((item): item is string => typeof item === 'string'));
+            }
+          } catch {
+            // Fall back to local preferences when native config command is unavailable.
+          }
+
           const seen = new Set<string>();
           const newSkills: SkillInfo[] = [];
           for (const file of discovered) {
@@ -192,12 +221,15 @@ export const useSkillStore = create<SkillState>()(
             seen.add(file.name);
 
             const prefs = skillPrefs[file.name];
+            const enabled = nativeDisabled !== null
+              ? !nativeDisabled.has(file.name)
+              : (prefs?.enabled ?? true);
             newSkills.push({
               name: file.name,
               description: file.description,
               content: file.body || file.content,
               location: file.path,
-              enabled: prefs?.enabled ?? true,
+              enabled,
               hooks: prefs?.hooks,
             } as SkillInfo);
           }

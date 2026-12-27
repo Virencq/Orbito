@@ -107,9 +107,16 @@ export const useMCPStore = create<MCPState>()(
 
       addServer: (config) => {
         const split = splitMCPServerSecrets(config);
-        set((state) => ({
-          servers: [...state.servers, split.config],
-        }));
+        set((state) => {
+          const exists = state.servers.some((server) => server.name === split.config.name);
+          return {
+            servers: exists
+              ? state.servers.map((server) =>
+                  server.name === split.config.name ? { ...server, ...split.config } : server
+                )
+              : [...state.servers, split.config],
+          };
+        });
         if (Object.keys(split.secrets).length > 0) {
           invoke('mcp_secret_merge', { name: config.name, values: split.secrets }).catch((error) => {
             console.warn(`[mcp] Unable to protect credentials for "${config.name}":`, error);
@@ -137,7 +144,7 @@ export const useMCPStore = create<MCPState>()(
         // Disconnect from the correct backend without re-adding a status entry
         // after the config has been removed.
         const server = get().servers.find((item) => item.name === name);
-        if (server?.type === 'stdio') {
+        if (server?.type === 'stdio' && !server.nativeConfigured) {
           invoke('mcp_disconnect', { name }).catch(() => {});
         }
         invoke('mcp_secret_delete', { name }).catch(() => {});
@@ -180,6 +187,13 @@ export const useMCPStore = create<MCPState>()(
         const server = servers.find((s) => s.name === name);
         if (!server || server.disabled) return;
 
+        // Native JCode MCP servers are launched directly by JCode from ~/.jcode/mcp.json.
+        // Do not spawn a second stdio copy inside Orbito's Rust MCPManager.
+        if (server.nativeConfigured) {
+          get().setServerStatus(name, { status: 'configured', error: undefined, tools: [], resources: [] });
+          return;
+        }
+
         get().setServerStatus(name, { status: 'connecting', tools: [], resources: [] });
 
         // JCode ACP currently consumes MCP from on-disk stdio configuration.
@@ -196,8 +210,6 @@ export const useMCPStore = create<MCPState>()(
         }
 
         // stdio type: connect via Rust backend
-        get().setServerStatus(name, { status: 'connecting', tools: [], resources: [] });
-
         try {
           const command = server.type === 'stdio' ? (server.command || '') : '';
           const args = server.type === 'stdio' ? (server.args || []) : [];
@@ -241,7 +253,7 @@ export const useMCPStore = create<MCPState>()(
         const { servers } = get();
         const server = servers.find((s) => s.name === name);
 
-        if (server?.type === 'stdio') {
+        if (server?.type === 'stdio' && !server.nativeConfigured) {
           try {
             await invoke('mcp_disconnect', { name });
           } catch {
@@ -326,13 +338,21 @@ export const useMCPStore = create<MCPState>()(
                 const command = typeof item.command === 'string' ? item.command : undefined;
                 // JCode stdio entries need a command to be usable in Cowork.
                 if (type === 'stdio' && !command) continue;
+                const cleanedEnv =
+                  item.env && typeof item.env === 'object' && !Array.isArray(item.env)
+                    ? Object.fromEntries(
+                        Object.entries(item.env as Record<string, unknown>).filter(
+                          (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0
+                        )
+                      )
+                    : undefined;
                 const config: MCPServerConfig = {
                   name,
                   type,
                   ...(command ? { command } : {}),
                   ...(Array.isArray(item.args) ? { args: item.args.filter((arg): arg is string => typeof arg === 'string') } : {}),
                   ...(typeof item.url === 'string' ? { url: item.url } : {}),
-                  ...(item.env && typeof item.env === 'object' && !Array.isArray(item.env) ? { env: item.env as Record<string, string> } : {}),
+                  ...(cleanedEnv && Object.keys(cleanedEnv).length > 0 ? { env: cleanedEnv } : {}),
                   ...(item.headers && typeof item.headers === 'object' && !Array.isArray(item.headers) ? { headers: item.headers as Record<string, string> } : {}),
                   disabled,
                   nativeConfigured: true,

@@ -236,6 +236,8 @@ pub fn run() {
             jcode_acp::jcode_sync_mcp_config,
             jcode_acp::jcode_read_mcp_config,
             jcode_acp::jcode_set_mcp_disabled,
+            jcode_acp::jcode_get_disabled_skills,
+            jcode_acp::jcode_set_skill_disabled,
             jcode_model_settings::jcode_model_catalog,
             jcode_model_settings::jcode_set_active_model,
             jcode_model_settings::jcode_set_model_effort,

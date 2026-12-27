@@ -23,13 +23,9 @@ fn read_json_object(path: &std::path::Path) -> Result<Value, String> {
 }
 
 fn write_json(path: &std::path::Path, value: &Value) -> Result<(), String> {
-    let parent = path.parent().ok_or("Configuration path has no parent directory.")?;
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| format!("Failed to serialize {}: {e}", path.display()))?;
-    std::fs::write(path, bytes)
-        .map_err(|e| format!("Failed to write {}: {e}", path.display()))
+    crate::jcode_acp::write_private_file(path, &bytes)
 }
 
 #[tauri::command]
@@ -109,10 +105,11 @@ pub fn jcode_set_active_model(provider: String, model: String) -> Result<Value, 
     if provider.is_empty() || model.is_empty() {
         return Err("Provider and model are both required.".to_string());
     }
-    if provider.contains('/') || model.contains('\n') || model.contains('\r') {
+    if provider.contains('/') || provider.contains('\n') || provider.contains('\r') || model.contains('\n') || model.contains('\r') {
         return Err("Invalid provider or model identifier.".to_string());
     }
 
+    let _guard = crate::jcode_acp::JCODE_CONFIG_EDIT.lock().map_err(|e| e.to_string())?;
     let path = jcode_home()?.join(".jcode").join("config.json");
     let mut config = read_json_object(&path)?;
     let providers = config.get("providers").and_then(Value::as_object);
@@ -142,6 +139,7 @@ pub fn jcode_set_model_effort(provider: String, model: String, effort: String) -
         return Err("Reasoning effort must be Default, low, medium, or high.".to_string());
     }
 
+    let _guard = crate::jcode_acp::JCODE_CONFIG_EDIT.lock().map_err(|e| e.to_string())?;
     let path = jcode_home()?.join(".jcode").join("model_state.json");
     let mut state = read_json_object(&path)?;
     let object = state.as_object_mut().ok_or("JCode model state must be a JSON object.")?;

@@ -57,6 +57,7 @@ export async function prepareConnectors(task: ScheduledTask) {
     const server = state().servers.find((s) => s.name === name && !s.disabled)
     if (!server || server.type === 'http' || server.type === 'sse')
       throw Error('Unavailable stdio connector: ' + name)
+    if (server.nativeConfigured) continue
     for (let attempt = 0; attempt < 2 && state().serverStatuses[name]?.status !== 'connected'; attempt++) {
       if (state().serverStatuses[name]?.status !== 'connecting') await state().connectServer(name)
       if (attempt === 0 && state().serverStatuses[name]?.status !== 'connected')

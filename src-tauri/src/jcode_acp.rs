@@ -659,6 +659,117 @@ pub fn jcode_runtime_info() -> Result<Value, String> {
     }))
 }
 
+pub(crate) static JCODE_CONFIG_EDIT: Mutex<()> = Mutex::new(());
+
+pub(crate) fn write_private_file(path: &std::path::Path, content: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| format!("Invalid target path: {}", path.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_path = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp_path)
+            .map_err(|e| format!("Failed to create temporary file {}: {e}", temp_path.display()))?;
+        file.write_all(content)
+            .map_err(|e| format!("Failed to write temporary file {}: {e}", temp_path.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to flush temporary file {}: {e}", temp_path.display()))?;
+        drop(file);
+        std::fs::rename(&temp_path, path)
+            .map_err(|e| format!("Failed to replace {}: {e}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    write_res
+}
+
+fn jcode_config_path() -> Result<PathBuf, String> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .ok_or("Unable to resolve the user home directory.")?;
+    Ok(home.join(".jcode").join("config.json"))
+}
+
+#[tauri::command]
+pub fn jcode_get_disabled_skills() -> Result<Vec<String>, String> {
+    let path = jcode_config_path()?;
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read JCode config {}: {e}", path.display()))?;
+    let config: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid JSON in JCode config {}: {e}", path.display()))?;
+    let Some(items) = config.get("disabled_skills") else {
+        return Ok(Vec::new());
+    };
+    let array = items.as_array()
+        .ok_or("JCode disabled_skills must be a JSON array.")?;
+    Ok(array.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
+#[tauri::command]
+pub fn jcode_set_skill_disabled(name: String, disabled: bool) -> Result<Vec<String>, String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('\n') || name.contains('\r') {
+        return Err("Invalid skill name.".to_string());
+    }
+    let _guard = JCODE_CONFIG_EDIT.lock().map_err(|e| e.to_string())?;
+    let path = jcode_config_path()?;
+    let mut config = if path.exists() {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read JCode config {}: {e}", path.display()))?;
+        serde_json::from_str::<Value>(&raw)
+            .map_err(|e| format!("Invalid JSON in JCode config {}: {e}", path.display()))?
+    } else {
+        json!({})
+    };
+    let object = config.as_object_mut()
+        .ok_or("JCode config must be a JSON object; file was not changed.")?;
+    if !object.get("disabled_skills").is_none_or(Value::is_array) {
+        return Err("JCode disabled_skills must be a JSON array; file was not changed.".to_string());
+    }
+    let mut updated: Vec<String> = object
+        .get("disabled_skills")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    if disabled {
+        if !updated.iter().any(|existing| existing == name) {
+            updated.push(name.to_string());
+        }
+    } else {
+        updated.retain(|existing| existing != name);
+    }
+    object.insert(
+        "disabled_skills".to_string(),
+        Value::Array(updated.iter().cloned().map(Value::String).collect()),
+    );
+    let serialized = serde_json::to_vec_pretty(&config)
+        .map_err(|e| format!("Failed to serialize JCode config: {e}"))?;
+    write_private_file(&path, &serialized)?;
+    Ok(updated)
+}
+
 #[tauri::command]
 pub fn jcode_update_runtime_settings(
     default_mode: String,
@@ -676,14 +787,8 @@ pub fn jcode_update_runtime_settings(
         return Err("Compaction threshold must be between 0.50 and 0.99.".to_string());
     }
 
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .ok_or("Unable to resolve the user home directory.")?;
-    let directory = home.join(".jcode");
-    std::fs::create_dir_all(&directory)
-        .map_err(|e| format!("Failed to create JCode config directory {}: {e}", directory.display()))?;
-    let path = directory.join("config.json");
+    let _guard = JCODE_CONFIG_EDIT.lock().map_err(|e| e.to_string())?;
+    let path = jcode_config_path()?;
 
     let mut config = if path.exists() {
         let raw = std::fs::read_to_string(&path)
@@ -707,8 +812,7 @@ pub fn jcode_update_runtime_settings(
 
     let serialized = serde_json::to_vec_pretty(&config)
         .map_err(|e| format!("Failed to serialize JCode config: {e}"))?;
-    std::fs::write(&path, serialized)
-        .map_err(|e| format!("Failed to write JCode config {}: {e}", path.display()))?;
+    write_private_file(&path, &serialized)?;
 
     jcode_runtime_info()
 }
@@ -759,7 +863,7 @@ pub fn jcode_set_mcp_disabled(name: String, disabled: bool) -> Result<(), String
     if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
         return Err("JCode MCP configuration changed concurrently; refresh and retry.".into());
     }
-    std::fs::write(&path, content).map_err(|e| format!("Cannot save JCode MCP configuration: {e}"))
+    write_private_file(&path, &content)
 }
 
 #[cfg(test)]
@@ -882,16 +986,6 @@ pub fn jcode_sync_mcp_config(servers: Value) -> Result<Value, String> {
     let server_count = map.len();
     // Persist the ownership snapshot before the config. If the second write
     // fails, the next run can safely reconcile by comparing exact values.
-    fn write_private_file(path: &std::path::Path, content: &[u8]) -> Result<(), String> {
-        std::fs::write(path, content).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
-    }
-
     let manifest = Value::Object(desired.clone());
     write_private_file(
         &managed_path,
