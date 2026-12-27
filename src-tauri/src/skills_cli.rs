@@ -419,7 +419,8 @@ pub async fn clawhub_install_skill(
                 if attempt.previous().len() >= 5 {
                     attempt.error("Too many redirects while fetching GitHub skill archive.")
                 } else if url.scheme() != "https" || !matches!(redirect_host, "github.com" | "codeload.github.com") {
-                    attempt.error(format!("Blocked redirect to untrusted host or scheme: {url}"))
+                    let message = format!("Blocked redirect to untrusted host or scheme: {url}");
+                    attempt.error(message)
                 } else {
                     attempt.follow()
                 }
