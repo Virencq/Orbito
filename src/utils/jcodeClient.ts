@@ -401,6 +401,8 @@ function duplicateProjectContext(text: string) {
   return 'For duplicate project cards in Orbito, direct the user to Projects → Merge duplicates to review the originals and merge selected imports. Do not search or modify filesystem folders or MCP servers for app records. If the target is unclear, clarify before using tools.'
 }
 
+const sentSessionContext = new Map<string, { globalInstructions?: string; systemPrompt?: string; executionMode?: string }>()
+
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<JCodePromptResult> {
   // Centralize global instruction injection so every JCode prompt path uses the
   // same saved file (chat, Code, and scheduled/background prompts).
@@ -420,25 +422,39 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
     return { text: '', error: `Global instructions could not be loaded: ${message}. Check your .jcode/AGENTS.md file and retry.` }
   }
 
+  const previous = sentSessionContext.get(sessionId)
+  const systemPrompt = options.systemPrompt?.trim() || ''
+  const executionMode = options.executionMode || ''
+  const includeGlobal = Boolean(globalInstructions) && previous?.globalInstructions !== globalInstructions
+  const includeSystem = Boolean(systemPrompt) && previous?.systemPrompt !== systemPrompt
+  const includeExecution = Boolean(executionMode) && previous?.executionMode !== executionMode
+
   const projectContext = duplicateProjectContext(text)
   const promptSections = [
-    globalInstructions
+    includeGlobal
       ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
       : '',
-    options.systemPrompt?.trim() || '',
+    includeSystem ? systemPrompt : '',
     projectContext,
-    options.executionMode ? projectDelegation(options.executionMode) : '',
+    includeExecution ? projectDelegation(options.executionMode!) : '',
     text,
   ].filter(Boolean)
   const finalPrompt = promptSections.join('\n\n')
   recordPerformance('prompt.final-prompt.assembled', {
     totalChars: finalPrompt.length,
-    globalInstructionChars: globalInstructions.length,
-    systemPromptChars: options.systemPrompt?.length ?? 0,
+    globalInstructionChars: includeGlobal ? globalInstructions.length : 0,
+    systemPromptChars: includeSystem ? systemPrompt.length : 0,
     userAndContextChars: text.length,
+    dedupedSessionContext: Boolean(previous) && (!includeGlobal || !includeSystem || !includeExecution),
   })
 
-  return dispatchPrompt(sessionId, finalPrompt, options)
+  const result = await dispatchPrompt(sessionId, finalPrompt, options)
+  if (!result.error && !closingSessions.has(sessionId)) {
+    sentSessionContext.set(sessionId, { globalInstructions, systemPrompt, executionMode })
+  } else if (result.error) {
+    sentSessionContext.delete(sessionId)
+  }
+  return result
 }
 
 type CompletionHandler = (rpc: any) => void
@@ -462,6 +478,7 @@ function ensureCompletionRouter(): Promise<() => void> {
         } else if (kind === 'notice' && typeof update.title === 'string') {
           reportNativeNotice(root, update)
         } else if (rpc?.method === 'session/closed') {
+          sentSessionContext.delete(root)
           markNativeRosterClosed(root, typeof rpc.params?.reason === 'string' ? rpc.params.reason : undefined)
         }
       }
@@ -647,6 +664,7 @@ const closingSessions = new Map<string, Promise<void>>()
 export function deleteSession(sessionId: string): Promise<void> {
   const existing = closingSessions.get(sessionId)
   if (existing) return existing
+  sentSessionContext.delete(sessionId)
   forgetRoster(sessionId)
   const closing = invoke<void>('jcode_close_session', { sessionId })
     .finally(() => closingSessions.delete(sessionId))

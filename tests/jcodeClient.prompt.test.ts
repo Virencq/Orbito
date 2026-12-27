@@ -56,8 +56,6 @@ describe('JCode prompt event lifecycle', () => {
     expect(order).toEqual(['listen', 'invoke'])
     const dispatched = invokeMock.mock.calls.find(([command]) => command === 'jcode_prompt')?.[1]
     expect(dispatched.sessionId).toBe('acp-session')
-    expect(dispatched.prompt).toContain('ORBITO COMMUNICATION STYLE')
-    expect(dispatched.prompt).toContain('Keep user-facing responses concise and outcome-oriented')
     expect(dispatched.prompt).toContain('hello')
     expect(unlistenMock).not.toHaveBeenCalled()
   })
@@ -140,9 +138,41 @@ describe('JCode prompt event lifecycle', () => {
 
     const dispatched = invokeMock.mock.calls.find(([command]) => command === 'jcode_prompt')?.[1]
     expect(dispatched.sessionId).toBe('acp-session')
-    expect(dispatched.prompt).toContain('ORBITO COMMUNICATION STYLE')
     expect(dispatched.prompt).toContain('Describe this image')
     expect(dispatched.images).toEqual(images)
+  })
+
+  it('skips resending unchanged session context on follow-up turns', async () => {
+    let handler: ((event: any) => void) | undefined
+    let reqId = 1
+    listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {
+      handler = callback
+      return unlistenMock
+    })
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { path: '.jcode/AGENTS.md', content: 'Always be brief.' }
+      if (command !== 'jcode_prompt') return undefined
+      const id = reqId++
+      queueMicrotask(() => handler?.({
+        payload: { sessionId: 'reuse-session', event: { id, result: { stopReason: 'end_turn' } } },
+      }))
+      return id
+    })
+
+    const { prompt, deleteSession } = await import('../src/utils/jcodeClient')
+    await prompt('reuse-session', 'first turn', { systemPrompt: 'Role A', executionMode: 'swarm' })
+    await prompt('reuse-session', 'second turn', { systemPrompt: 'Role A', executionMode: 'swarm' })
+    await deleteSession('reuse-session')
+    await prompt('reuse-session', 'third turn', { systemPrompt: 'Role A', executionMode: 'swarm' })
+
+    const prompts = invokeMock.mock.calls
+      .filter(([command]) => command === 'jcode_prompt')
+      .map(([, args]) => args.prompt as string)
+    expect(prompts[0]).toContain('Always be brief.')
+    expect(prompts[0]).toContain('Role A')
+    expect(prompts[1]).toBe('second turn')
+    expect(prompts[2]).toContain('Always be brief.')
+    expect(prompts[2]).toContain('Role A')
   })
 
   it('resolves with an error when the ACP session closes before completion', async () => {

@@ -112,7 +112,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     const path = activeProject.path
     const timer = window.setTimeout(() => {
       if (!turns.has(sid)) JCode.prepareProjectSession(sid, path)
-    }, 450)
+    }, 150)
     return () => {
       window.clearTimeout(timer)
       JCode.releasePreparedSession(sid)
@@ -133,6 +133,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
   }
   const containerRef = useRef<HTMLDivElement>(null)
   const streamUnsubsRef = useRef(new Map<string, () => void>())
+  const sentContextByPidRef = useRef(new Map<string, string>())
   // Coalesce high-frequency ACP text deltas into short UI batches. Tool and
   // reasoning events flush first so visible event order remains deterministic.
   const pendingTextDeltasRef = useRef(new Map<string, Map<string, string>>())
@@ -506,6 +507,15 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             })
         }
 
+        const protectionStartedAt = startPerformanceTimer()
+        const protectPromise = protect(activeProject?.id, activeProject?.path).then(
+          () => {
+            recordPerformance('prompt.project-protection.complete', { durationMs: elapsedPerformanceMs(protectionStartedAt), mode: workspaceMode })
+            return undefined
+          },
+          (error: unknown) => error,
+        )
+
         // Build context. Keep stage timings separate so local diagnostics can
         // distinguish prompt assembly overhead from ACP/model latency.
         const contextBuildStartedAt = startPerformanceTimer()
@@ -579,18 +589,19 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         await subscribeStream(pid!, sid)
         recordPerformance('prompt.stream-subscription.ready', { durationMs: elapsedPerformanceMs(subscribeStartedAt) })
 
-        let enrichedContent = content
+        const protectError = await protectPromise
+        if(!current()) return
+        if (protectError) throw protectError
+
         const allContextBlocks = [...blocks, ...projectFileInstructionBlocks.map((block) => `## Project Instruction File\n${block}`)]
         const reference = projectContext(activeProject?.id,content)
         if(reference) allContextBlocks.push(reference)
-        const protectionStartedAt = startPerformanceTimer()
-        await protect(activeProject?.id,activeProject?.path)
-        recordPerformance('prompt.project-protection.complete', { durationMs: elapsedPerformanceMs(protectionStartedAt), mode: workspaceMode })
-        if(!current()) return
-        if (allContextBlocks.length > 0) {
-          const header = activeAgent ? `[Agent: ${activeAgent.name}]` : '[Global Context]'
-          enrichedContent = `${header}\n---\n${allContextBlocks.join('\n\n')}\n---\n\n${content}`
-        }
+        const contextPayload = allContextBlocks.length > 0
+          ? `${activeAgent ? `[Agent: ${activeAgent.name}]` : '[Global Context]'}\n---\n${allContextBlocks.join('\n\n')}\n---`
+          : ''
+        const fullEnrichedContent = contextPayload ? `${contextPayload}\n\n${content}` : content
+        const sendContext = Boolean(contextPayload) && sentContextByPidRef.current.get(pid!) !== contextPayload
+        const enrichedContent = sendContext ? fullEnrichedContent : content
 
         // Optional UI hints are forwarded to the JCode adapter when present.
         // An empty model is valid: JCode will use its configured default model.
@@ -651,7 +662,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           mode: workspaceMode,
           submitToAcpDispatchMs: elapsedPerformanceMs(submitStartedAt),
         })
-        let result = await JCode.prompt(pid!, freshRuntime ? withRestoredChatHistory(priorHistory, enrichedContent) : enrichedContent, promptOptions)
+        let result = await JCode.prompt(pid!, freshRuntime ? withRestoredChatHistory(priorHistory, fullEnrichedContent) : enrichedContent, promptOptions)
         recordPerformance('prompt.acp-request.completed', { durationMs: elapsedPerformanceMs(acpRequestStartedAt), hadError: Boolean(result.error) })
 
         // ACP session IDs are process-local. Recover automatically if an old
@@ -659,6 +670,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         if (!current()) return
         if (result.error && /session not found/i.test(result.error)) {
           try {
+            sentContextByPidRef.current.delete(pid!)
             const fresh = await JCode.createSession(workspaceDir ?? undefined)
             if (!current()) { void JCode.deleteSession(fresh.id).catch(() => {}); return }
             streamUnsubsRef.current.get(pid!)?.()
@@ -668,13 +680,18 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             useAppStore.getState().setSessionPiId(sid, pid)
             await subscribeStream(pid, sid)
             if (!current()) return
-            result = await JCode.prompt(pid, withRestoredChatHistory(priorHistory, enrichedContent), promptOptions)
+            result = await JCode.prompt(pid, withRestoredChatHistory(priorHistory, fullEnrichedContent), promptOptions)
           } catch (retryError) {
             result = {
               text: '',
               error: retryError instanceof Error ? retryError.message : String(retryError),
             }
           }
+        }
+        if (!result.error && contextPayload) {
+          sentContextByPidRef.current.set(pid!, contextPayload)
+        } else if (result.error) {
+          sentContextByPidRef.current.delete(pid!)
         }
 
         flushPendingText(sid)

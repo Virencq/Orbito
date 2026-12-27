@@ -85,7 +85,9 @@ export async function restore(entry: Checkpoint) {
 }
 export async function protect(id?: string, root?: string) {
   if (!id || !root) return
-  for (const file of policy(id).files) if (file.trim()) await snapshot(id, root, file.trim())
+  const files = policy(id).files.map((file) => file.trim()).filter(Boolean)
+  if (!files.length) return
+  await Promise.all(files.map((file) => snapshot(id, root, file)))
 }
 export async function verify(task: ScheduledTask) {
   const { check, contains } = task.verification ?? {}
