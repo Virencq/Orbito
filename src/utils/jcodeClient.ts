@@ -390,7 +390,7 @@ export async function fetchModelCapabilities(..._args: any[]): Promise<any> {
 
 function projectDelegation(mode: 'automatic' | 'swarm') {
   return mode === 'swarm'
-    ? 'Use JCode\'s built-in swarm mode to delegate independent work when available, verify worker outputs before summarizing, and report any blockers or incomplete workers clearly.'
+    ? 'Use JCode\'s built-in swarm mode for independent work. Use its native worker result mechanism to collect each report before summarizing. Do not pass await-session references to bg or retry missing task IDs. If reports cannot be retrieved, identify the missing lanes and report the work as incomplete.'
     : 'For substantial independent work, use JCode\'s built-in delegation when available; handle straightforward tasks directly. Verify outputs before reporting completion.'
 }
 
@@ -501,6 +501,8 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   let dispatched = false
   let nativeRequestId: number | undefined
   let missingSwarmAwait = false
+  let spawnRequested = false
+  const observedWorkers = new Set<string>()
   const earlyResponses = new Map<number, any>()
   let deadline: ReturnType<typeof setTimeout> | undefined
   let resolveCompletion!: (result: JCodePromptResult) => void
@@ -543,6 +545,15 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       if (!dispatched && rpc?.method !== 'session/closed') return
       if (rpc?.method === 'session/update') {
         const params = rpc.params
+        const update = params?.update ?? params
+        if (update?.sessionUpdate === 'subagent_update' && typeof update.sessionId === 'string') {
+          observedWorkers.add(update.sessionId)
+        }
+        if ((!params?.sessionId || params.sessionId === sessionId) && update?.sessionUpdate === 'tool_call') {
+          const name = String(update.title || update.name || update.toolName || '').toLowerCase()
+          const args = update.rawInput ?? update.arguments ?? update.args
+          if ((name.includes('swarm') || name === 'coordinating agents') && args?.action === 'spawn') spawnRequested = true
+        }
         // Only coordinator tool failures affect the current coordinator turn.
         // Child updates and unrelated RPC results cannot set this flag.
         if ((!params?.sessionId || params.sessionId === sessionId) &&
@@ -577,20 +588,12 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
             severity: 'warning',
           })
           finish({ text: '', error: `JCode ended with ${unfinished} unfinished worker(s). Output may be partial.`, unfinishedWorkers: unfinished })
+        } else if (reason === 'end_turn' && (missingSwarmAwait || (spawnRequested && observedWorkers.size === 0))) {
+          const diagnostic = missingSwarmAwait ? awaitDiagnostic : 'Spawn was requested but no native worker identity was reported.'
+          reportNativeNotice(sessionId, { title: 'Incomplete native delegation', description: diagnostic + ' Worker reports remain unverified.', severity: 'warning' })
+          finish({ text: '', error: 'Native delegation could not be verified. Output may be partial. ' + diagnostic })
         } else {
-          if (missingSwarmAwait) {
-            const observed = roster?.connected ? roster.workers.length : 0
-            reportNativeNotice(sessionId, {
-              title: 'Orbito: swarm await unavailable',
-              description: awaitDiagnostic + (observed
-                ? ` Latest connected roster: ${observed} observed worker(s), ${unfinished} active.`
-                : ' No connected worker roster is available to reconcile.'),
-              severity: 'warning',
-            })
-          }
-          // A tool error does not imply that the coordinator failed to recover.
-          // Conversely, end_turn describes transport completion, not receipt of
-          // every requested worker report. Preserve the original tool result.
+          // end_turn confirms the coordinator stopped, not that work was verified.
           finish(reason === 'end_turn'
             ? { text: '' }
             : { text: '', error: 'JCode stopped: ' + reason + '. Output may be partial.' })
