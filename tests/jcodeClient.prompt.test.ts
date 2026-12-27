@@ -463,13 +463,13 @@ describe('session-scoped native activity', () => {
     update({ sessionUpdate: 'subagent_update', sessionId: 'investment', state: { state: 'idle', stopReason: 'end_turn' } })
     update({ sessionUpdate: 'subagent_update', sessionId: 'manufacturing', state: { state: 'idle' } })
     send({ id: 42, result: { stopReason: 'end_turn' } })
-    await expect(response).resolves.toEqual({ text: '' })
+    await expect(response).resolves.toMatchObject({ error: expect.stringContaining('Native delegation could not be verified') })
     expect(onToolResult).toHaveBeenCalledWith('wait-1', 'Managing background tasks', failed)
     const roster = useNativeRosters.getState().root
     expect(roster.workers.map(worker => worker.state.status)).toEqual(['completed', 'completed', 'pending'])
     expect(roster.notices).toHaveLength(1)
-    expect(roster.notices[0].result).toContain('3 observed worker(s), 0 active')
-    expect(roster.notices[0].result).toContain('idle status does not confirm a deliverable')
+    expect(roster.notices[0].name).toBe('Incomplete native delegation')
+    expect(roster.notices[0].result).toContain('Worker reports remain unverified')
     expect(invokeMock.mock.calls.filter(([name]) => name === 'jcode_prompt')).toHaveLength(1)
 
     // A later prompt must not inherit the old failure or classify quoted errors.
@@ -552,4 +552,26 @@ describe('session-scoped native activity', () => {
     await client.setModelEffort('proxy', 'new', 'medium')
     expect(invokeMock).not.toHaveBeenCalledWith('jcode_close_session', { sessionId: 'new-route' })
   })
+})
+
+
+it('does not accept a spawn request as a confirmed native worker', async () => {
+  vi.resetModules()
+  let callback!: (event: any) => void
+  listenMock.mockReset().mockImplementation(async (_name: string, handler: (event: any) => void) => {
+    callback = handler
+    return unlistenMock
+  })
+  invokeMock.mockReset().mockImplementation(async (command: string) => {
+    if (command === 'jcode_read_global_instructions') return { content: '' }
+    if (command === 'jcode_prompt') return 42
+  })
+  const { prompt } = await import('../src/utils/jcodeClient')
+  const response = prompt('root', 'Audit independently', { executionMode: 'swarm' })
+  await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+  callback({ payload: { sessionId: 'root', event: { method: 'session/update', params: {
+    sessionId: 'root', update: { sessionUpdate: 'tool_call', title: 'Coordinating agents', rawInput: { action: 'spawn' } },
+  } } } })
+  callback({ payload: { sessionId: 'root', event: { id: 42, result: { stopReason: 'end_turn' } } } })
+  await expect(response).resolves.toMatchObject({ error: expect.stringContaining('no native worker identity') })
 })
