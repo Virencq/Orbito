@@ -1,6 +1,7 @@
 import { it, expect, vi, beforeEach } from 'vitest'
 import { useTaskStore } from '../src/stores/taskStore'
 import { useOperations } from '../src/utils/operations'
+import { reportRunWorker } from '../src/utils/swarmRoster'
 import { useWorkspaceStore } from '../src/stores/workspaceStore'
 import { invoke } from '@tauri-apps/api/core'
 import * as jc from '../src/utils/jcodeClient'
@@ -164,6 +165,24 @@ it('does not automatically retry a failed run after a tool result without a star
   vi.mocked(jc.prompt).mockResolvedValue({ text: '', error: 'Native tool failure' })
   await store().triggerRun('a')
   expect(store().tasks[0]).toMatchObject({ enabled: false, lastStatus: 'failed', nextRunAt: null })
+  await store().tick()
+  expect(jc.prompt).toHaveBeenCalledTimes(1)
+})
+
+it('preserves unverified delegation output and pauses before retrying', async () => {
+  reportRunWorker('a', 'previous-session', { sessionId: 'old-worker', state: { state: 'running' } })
+  useTaskStore.setState({ tasks: [run('a', '/one')] })
+  vi.mocked(jc.subscribeStream).mockImplementationOnce(async (_root, handlers) => {
+    handlers.onText?.('text', 'partial report')
+    return () => {}
+  })
+  vi.mocked(jc.prompt).mockResolvedValue({
+    text: '', error: 'Native delegation could not be verified.', sessionUsable: true,
+  })
+  await store().triggerRun('a')
+  expect(store().tasks[0]).toMatchObject({ enabled: false, lastStatus: 'waiting_for_approval', nextRunAt: null })
+  expect(store().outputs.a[0].content).toContain('partial report')
+  expect(store().outputs.a[0].content).toContain('Native delegation could not be verified')
   await store().tick()
   expect(jc.prompt).toHaveBeenCalledTimes(1)
 })

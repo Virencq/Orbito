@@ -198,8 +198,9 @@ async function executeTask(
     controller.signal.throwIfAborted()
     // A premature coordinator end is a review blocker, not a retryable error.
     // Preserve its streamed report even if late workers have since gone idle.
-    if (result.error && !result.unfinishedWorkers) throw new Error(result.error)
-    const workers = useRunRosters.getState()[task.id]?.workers ?? []
+    if (result.error && !result.unfinishedWorkers && !result.sessionUsable) throw new Error(result.error)
+    const roster = useRunRosters.getState()[task.id]
+    const workers = roster?.root === session.id ? roster.workers : []
     const unfinished = Math.max(result.unfinishedWorkers ?? 0, unfinishedWorkerCount(workers))
     if (unfinished === 0) {
       endRunRoster(task.id, session.id)
@@ -208,7 +209,8 @@ async function executeTask(
     }
     return {
       content: output || result.text || '',
-      swarmBlocker: unfinished ? `JCode coordinator ended with ${unfinished} worker(s) still running or requiring action. The session was kept open for inspection; review partial results before resuming.` : undefined,
+      swarmBlocker: unfinished ? `JCode coordinator ended with ${unfinished} worker(s) still running or requiring action. Worker completion is unconfirmed. The session remains open for inspection.`
+        : result.error ? `${result.error} Worker completion is unconfirmed. Review partial results before resuming.` : undefined,
     }
   } catch (error) {
     endRunRoster(task.id, session.id)

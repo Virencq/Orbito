@@ -474,7 +474,10 @@ function ensureCompletionRouter(): Promise<() => void> {
       // The same single Tauri listener also completes active prompt requests.
       const update = rpc?.method === 'session/update' ? rpc.params?.update ?? rpc.params : undefined
       const kind = update?.sessionUpdate || update?.type
-      if (kind === 'subagent_update' && rpc.params?.update && rpc.params.sessionId && rpc.params.sessionId !== root) return
+      if (kind === 'subagent_update' && (
+        (rpc.params?.update && rpc.params.sessionId && rpc.params.sessionId !== root) ||
+        typeof update.sessionId !== 'string' || !update.sessionId.trim() || update.sessionId === root
+      )) return
       if (!closingSessions.has(root)) {
         if (kind === 'subagent_update' && typeof update.sessionId === 'string') {
           reportNativeWorker(root, update)
@@ -506,6 +509,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   let missingSwarmAwait = false
   const spawnCalls = new Map<string, { spawn: boolean; status?: string; coordinator: boolean }>()
   const observedWorkers = new Set<string>()
+  let anonymousCall = 0
   const earlyResponses = new Map<number, any>()
   let deadline: ReturnType<typeof setTimeout> | undefined
   let resolveCompletion!: (result: JCodePromptResult) => void
@@ -544,28 +548,35 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       finish({ text: '', error: 'A prompt is already active in this JCode session.' })
       return completion
     }
+    // Late idle snapshots from earlier turns cannot confirm a new spawn.
+    const priorWorkers = new Set(existingRoster?.workers.map(worker => (worker.args as { workerId: string }).workerId))
     registeredHandler = (rpc) => {
       if (!dispatched && rpc?.method !== 'session/closed') return
       if (rpc?.method === 'session/update') {
         const params = rpc.params
         const update = params?.update ?? params
-        if (params?.sessionId && params.sessionId !== sessionId && (params.update || update?.sessionUpdate !== 'subagent_update')) return
-        if (update?.sessionUpdate === 'subagent_update' && typeof update.sessionId === 'string') {
-          observedWorkers.add(update.sessionId)
-        }
-        if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
-          const id = update.toolCallId ?? update.id ?? ''
-          if (typeof id === 'string') {
-            const previous = spawnCalls.get(id)
-            const names = [update.toolName, update.name, update.title].map(value => String(value ?? '').trim().toLowerCase())
-            const args = update.rawInput ?? update.arguments ?? update.args
-            const action = typeof args?.action === 'string' ? args.action.trim().toLowerCase() : ''
-            const namedSpawn = names.some(name => /(?:^|[._ -])(?:spawn_agent|delegate_\w+)(?:$|[._ -])/.test(name))
-            const coordinator = names.some(name => name === 'swarm' || name.endsWith('__swarm') || name === 'coordinating agents') || Boolean(previous?.coordinator)
-            const spawn = namedSpawn || (coordinator && action === 'spawn') || Boolean(previous?.spawn)
-            if (spawn || coordinator) spawnCalls.set(id, { spawn, coordinator, status: update.error || update.rawOutput?.error || update.rawOutput?.isError
-              ? 'failed' : update.status?.toLowerCase() ?? previous?.status })
+        const kind = update?.sessionUpdate || update?.type
+        // The router scopes nested worker updates. Flat ones carry the worker ID.
+        if (kind === 'subagent_update') {
+          if (!priorWorkers.has(update.sessionId) || update.state?.state === 'running') {
+            observedWorkers.add(update.sessionId)
           }
+          return
+        }
+        if (params?.sessionId && params.sessionId !== sessionId) return
+        if (kind === 'tool_call' || kind === 'tool_call_update') {
+          const rawId = update.toolCallId ?? update.id
+          if (rawId == null && kind === 'tool_call') anonymousCall++
+          const id = rawId == null ? 'anonymous:' + anonymousCall : 'call:' + String(rawId)
+          const previous = spawnCalls.get(id)
+          const names = [update.toolName, update.name, update.title].map(value => String(value ?? '').trim().toLowerCase())
+          const args = update.rawInput ?? update.arguments ?? update.args
+          const action = typeof args?.action === 'string' ? args.action.trim().toLowerCase() : ''
+          const namedSpawn = names.some(name => /(?:^|[._ -])(?:spawn_agent|delegate_\w+)(?:$|[._ -])/.test(name))
+          const coordinator = names.some(name => name === 'swarm' || name.endsWith('__swarm') || name === 'coordinating agents') || Boolean(previous?.coordinator)
+          const spawn = namedSpawn || (coordinator && action === 'spawn') || Boolean(previous?.spawn)
+          if (spawn || coordinator) spawnCalls.set(id, { spawn, coordinator, status: update.error || update.rawOutput?.error || update.rawOutput?.isError
+            ? 'failed' : typeof update.status === 'string' ? update.status.trim().toLowerCase() : previous?.status })
         }
         // Only coordinator tool failures affect the current coordinator turn.
         // Child updates and unrelated RPC results cannot set this flag.
@@ -592,9 +603,13 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
         const awaitDiagnostic = missingSwarmAwait
           ? 'JCode could not find a swarm await reference. Do not retry that ID. Check native worker messages for the actual reports; idle status does not confirm a deliverable.'
           : ''
-        const unverifiedSpawn = observedWorkers.size === 0 && [...spawnCalls.values()].some(
+        const expectedWorkers = [...spawnCalls.values()].filter(
           call => call.spawn && !['failed', 'denied', 'rejected', 'cancelled', 'canceled', 'error'].includes(call.status ?? ''),
-        )
+        ).length
+        const truncated = roster?.workers.some(worker => {
+          const args = worker.args as { workerId: string; stopReason?: string }
+          return observedWorkers.has(args.workerId) && args.stopReason === 'max_tokens'
+        })
         if (reason === 'end_turn' && unfinished > 0) {
           // Native coordinator ended without reconciling its live workers.
           // Do not start another prompt or silently report successful completion.
@@ -604,8 +619,11 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
             severity: 'warning',
           })
           finish({ text: '', error: `JCode ended with ${unfinished} unfinished worker(s). Output may be partial.`, unfinishedWorkers: unfinished })
-        } else if (reason === 'end_turn' && (missingSwarmAwait || unverifiedSpawn)) {
-          const diagnostic = missingSwarmAwait ? awaitDiagnostic : 'Spawn was requested but no native worker identity was reported.'
+        } else if (reason === 'end_turn' && (missingSwarmAwait || truncated || observedWorkers.size < expectedWorkers)) {
+          const diagnostic = missingSwarmAwait ? awaitDiagnostic
+            : truncated ? 'A native worker reached its token limit before completing.'
+            : observedWorkers.size === 0 ? 'Spawn was requested but no native worker identity was reported.'
+            : `Observed ${observedWorkers.size} distinct worker(s) for ${expectedWorkers} spawn requests.`
           reportNativeNotice(sessionId, { title: 'Incomplete native delegation', description: diagnostic + ' Worker reports remain unverified.', severity: 'warning' })
           finish({ text: '', sessionUsable: true, error: 'Native delegation could not be verified. Output may be partial. ' + diagnostic })
         } else {

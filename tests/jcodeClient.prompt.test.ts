@@ -629,3 +629,35 @@ it('does not accept a spawn request as a confirmed native worker', async () => {
   callback({ payload: { sessionId: 'root', event: { id: 42, result: { stopReason: 'end_turn' } } } })
   await expect(response).resolves.toMatchObject({ error: expect.stringContaining('no native worker identity') })
 })
+
+it.each([
+  { second: 'completed', stopReason: 'end_turn', expected: '2 spawn requests' },
+  { second: 'denied', stopReason: 'end_turn', expected: '' },
+  { second: 'denied', stopReason: 'max_tokens', expected: 'token limit' },
+])('checks distinct workers and their final state ($second, $stopReason)', async ({ second, stopReason, expected }) => {
+  vi.resetModules()
+  let callback!: (event: any) => void
+  listenMock.mockReset().mockImplementation(async (_name, handler) => {
+    callback = handler
+    return unlistenMock
+  })
+  invokeMock.mockReset().mockImplementation(async command => command === 'jcode_prompt' ? 42 : { content: '' })
+  const { prompt } = await import('../src/utils/jcodeClient')
+  const { useNativeRosters } = await import('../src/utils/swarmRoster')
+  const response = prompt('root', 'Audit')
+  await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
+  const send = (event: any) => callback({ payload: { sessionId: 'root', event } })
+  const update = (body: any) => send({ method: 'session/update', params: { sessionId: 'root', update: body } })
+  for (const id of [1, 2]) {
+    update({ type: 'tool_call', toolCallId: id, name: 'spawn_agent' })
+    update({ type: 'tool_call_update', toolCallId: id, status: id === 1 ? 'completed' : second })
+  }
+  update({ type: 'subagent_update', sessionId: 'one', state: { state: 'running' } })
+  update({ type: 'subagent_update', sessionId: 'one', state: { state: 'idle', stopReason } })
+  send({ id: 42, result: { stopReason: 'end_turn' } })
+  const result = await response
+  if (expected) expect(result).toMatchObject({ sessionUsable: true, error: expect.stringContaining(expected) })
+  else expect(result.error).toBeUndefined()
+  expect(useNativeRosters.getState().root.workers[0].state.status)
+    .toBe(stopReason === 'max_tokens' ? 'error' : 'completed')
+})

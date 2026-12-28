@@ -23,7 +23,7 @@ export function forgetRoster(root: string) {
 }
 
 export function workerPart(root: string, sessionID: string, messageID: string, update: WorkerUpdate): ToolPart {
-  const key = `${root}::${sessionID}::${messageID}`
+  const key = `${root}::${sessionID}`
   const roster = sessions.get(key) ?? new Map<string, Snapshot>()
   sessions.delete(key)
   sessions.set(key, roster)
@@ -45,7 +45,8 @@ export function workerPart(root: string, sessionID: string, messageID: string, u
     state: rosterState === 'running' ? { status: 'running' }
       : stopReason === 'error' || stopReason === 'refusal' ? { status: 'error', error: next.description || `Worker stopped (${stopReason})` }
       : stopReason === 'cancelled' ? { status: 'error', error: 'Worker was cancelled' }
-      : stopReason === 'end_turn' || stopReason === 'max_tokens' ? { status: 'completed' }
+      : stopReason === 'max_tokens' ? { status: 'error', error: 'Worker reached its token limit. Output may be partial.' }
+      : stopReason === 'end_turn' ? { status: 'completed' }
       : { status: 'pending' },
   }
 }
