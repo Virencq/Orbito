@@ -1,6 +1,8 @@
 import { useRef, useMemo, useState, useEffect, useLayoutEffect, useCallback } from 'react'
 import { ArrowDown, LoaderCircle } from 'lucide-react'
 import { useAppStore } from '../../stores'
+import { SessionUsage } from './blocks/UsageDetails'
+import { sessionUsage } from '../../utils/tokenUsage'
 import { MessageItem } from './MessageItem'
 import type { KiloMessage } from '../../types'
 import { restoreInitialPrompt } from '../../utils/database'
@@ -55,6 +57,7 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
     const index = saved.findIndex((message) => message.info.id === edit.originalId)
     return index < 0 ? saved : [...saved.slice(0, index), edit.replacement]
   }, [saved, edit])
+  const usage = useMemo(() => sessionUsage(messages), [messages])
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [atBottom, setAtBottom] = useState(true)
@@ -67,7 +70,7 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
     const result: KiloMessage[] = []
     for (const msg of messages) {
       const last = result[result.length - 1]
-      if (last && last.info.role === 'assistant' && msg.info.role === 'assistant') {
+      if (last && !last.info.tokens && !msg.info.tokens && last.info.role === 'assistant' && msg.info.role === 'assistant') {
         result[result.length - 1] = {
           ...last,
           parts: [...last.parts, ...msg.parts],
@@ -94,10 +97,10 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
   const stableRows = useMemo(() => history.slice(0, -1).map((message) => (
     <MessageItem key={message.info.id} message={message} onEdit={onEdit} onDelete={onDelete} />
   )), [history, onEdit, onDelete])
-  const live: KiloMessage | undefined = streamingMessage?.isStreaming && streamingMessage.parts.length
+  const live: KiloMessage | undefined = streamingMessage?.isStreaming && (streamingMessage.parts.length || streamingMessage.contextUsed !== undefined)
     ? { info: { id: streamingMessage.messageID, sessionID: sessionId, role: 'assistant', time: { created: 0 } }, parts: streamingMessage.parts }
     : undefined
-  const merge = !!live && tail?.info.role === 'assistant'
+  const merge = !!live && streamingMessage?.contextUsed === undefined && !tail?.info.tokens && tail?.info.role === 'assistant'
   const last = merge ? { ...tail, parts: [...tail.parts, ...live.parts] } : live ?? tail
 
   const groupedMessageCount = history.length + (live && !merge ? 1 : 0)
@@ -163,7 +166,7 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
     return () => observer.disconnect()
   }, [sessionId])
 
-  const isWaitingForFirstEvent = !!streamingMessage?.isStreaming && streamingMessage.parts.length === 0
+  const isWaitingForFirstEvent = !!streamingMessage?.isStreaming && streamingMessage.parts.length === 0 && streamingMessage.contextUsed === undefined
 
   if (groupedMessageCount === 0 && !isWaitingForFirstEvent) {
     return null
@@ -195,9 +198,11 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
               </form>}
             </div>
           )}
+          <SessionUsage.Provider value={usage}>
           {stableRows}
           {live && !merge && tail && <MessageItem key={tail.info.id} message={tail} onEdit={onEdit} onDelete={onDelete} />}
-          {last && <MessageItem key={last.info.id} message={last} isStreaming={!!live} onEdit={onEdit} onDelete={onDelete} />}
+          {last && <MessageItem key={last.info.id} message={last} isStreaming={!!live} contextUsed={live ? streamingMessage?.contextUsed : undefined} onEdit={onEdit} onDelete={onDelete} />}
+          </SessionUsage.Provider>
           {isWaitingForFirstEvent && (
             <div className="flex items-center gap-2 px-3 py-4 text-[13px] text-text-secondary" role="status" aria-live="polite">
               <LoaderCircle size={15} className="shrink-0 animate-spin text-accent" aria-hidden="true" />

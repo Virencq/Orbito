@@ -50,6 +50,7 @@ interface AppState {
     messageID: string
     parts: MessagePart[]
     isStreaming: boolean
+    contextUsed?: number
     info?: MessageInfo
     edit?: { originalId: string; replacement: KiloMessage }
   }>
@@ -111,7 +112,8 @@ interface AppState {
   chatErrors: Record<string, string | null>
   setChatError: (id: string, error: string | null) => void
   discardStream: (sessionId: string) => void
-  finishStreaming: (sessionId: string) => void
+  updateContextUsed: (sessionId: string, messageId: string, used: number) => void
+  finishStreaming: (sessionId: string, tokens?: MessageInfo['tokens']) => void
   commitStreamingMessage: (sessionId: string, message: KiloMessage) => Promise<boolean>
 
   // Actions - Provider
@@ -574,7 +576,15 @@ export const useAppStore = create<AppState>()(
         return { streamingMessage }
       }),
 
-      finishStreaming: (sessionId) => {
+      updateContextUsed: (sessionId, messageId, used) => {
+        transientSet(state => {
+          const live = state.streamingMessage[sessionId]
+          if (live?.messageID !== messageId || live.contextUsed === used) return state
+          return { streamingMessage: { ...state.streamingMessage, [sessionId]: { ...live, contextUsed: used } } }
+        })
+      },
+
+      finishStreaming: (sessionId, tokens) => {
         const state = get()
         const streaming = state.streamingMessage[sessionId]
         if (!streaming) return
@@ -587,7 +597,7 @@ export const useAppStore = create<AppState>()(
         }
 
         const newMessage: KiloMessage = {
-          info,
+          info: tokens ? { ...info, tokens } : info,
           parts: streaming.parts,
         }
 

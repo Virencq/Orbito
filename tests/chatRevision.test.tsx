@@ -111,3 +111,30 @@ it.each([
   expect(screen.getByText(hint)).toBeVisible()
   expect(screen.getByText(error)).toBeVisible()
 })
+
+it('shows live context separately, then displays saved actual counts and chat totals even without tool calls', () => {
+  const first = message('first reply', 'assistant')
+  first.info.tokens = { input: 100, output: 20 }
+  useAppStore.setState({ sessionMessages: { project: [first, message('question', 'user')] }, streamingMessage: {} })
+  const store = useAppStore.getState()
+  render(<MessageList sessionId="project" />)
+  act(() => {
+    store.startStreaming('project', 'reply')
+    store.updateContextUsed('project', 'stale', 999)
+    store.updateContextUsed('project', 'reply', 400)
+  })
+  expect(screen.getByText('Context ~400')).toBeVisible()
+  expect(screen.queryByText('↑ 400')).toBeNull()
+  expect(screen.queryByText('Context ~999')).toBeNull()
+  const final = message('reply', 'assistant')
+  final.info.tokens = { input: 18400, output: 1200 }
+  act(() => {
+    store.discardStream('project')
+    useAppStore.setState({ sessionMessages: { project: [first, message('question', 'user'), final] } })
+  })
+  expect(screen.queryByText('Context ~400')).toBeNull()
+  expect(screen.getByText('↑ 18.4K')).toBeVisible()
+  expect(screen.getByText('↓ 1.2K')).toBeVisible()
+  fireEvent.click(screen.getAllByText('Activity')[1])
+  expect(screen.getByText('Saved chat usage: Input 18,500 · Output 1,220')).toBeVisible()
+})

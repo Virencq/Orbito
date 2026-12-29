@@ -1,11 +1,16 @@
 import { useState, useEffect } from 'react'
 import { Sparkles, ChevronDown, AlertCircle } from 'lucide-react'
 import { ToolPartView } from '../parts'
+import { UsageCounters, UsageDetails } from './UsageDetails'
+import type { TokenUsage } from '../../../utils/tokenUsage'
 import type { MessagePart, ToolPart } from '../../../types'
 
 interface StackBlockProps {
   parts: MessagePart[]
   isStreaming: boolean
+  tokens?: TokenUsage
+  contextUsed?: number
+  showUsage?: boolean
 }
 
 // Collapse only adjacent, identical wait failures. Preserve each raw ACP call
@@ -24,7 +29,7 @@ function activityRows(parts: MessagePart[]) {
   return rows
 }
 
-export function StackBlock({ parts, isStreaming }: StackBlockProps) {
+export function StackBlock({ parts, isStreaming, tokens, contextUsed, showUsage = false }: StackBlockProps) {
   const [view, setView] = useState<'closed' | 'all' | 'errors'>('closed')
   const expanded = view !== 'closed'
   const [elapsed, setElapsed] = useState(0)
@@ -47,11 +52,11 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
 
   const handleToggle = () => setView(expanded ? 'closed' : 'all')
 
-  if (parts.length === 0) return null
+  if (parts.length === 0 && !showUsage) return null
 
   // Match Claude's restrained inline reasoning indicator instead of rendering
   // a large "THOUGHT PROCESS" card. Details remain available on demand.
-  if (toolCount === 0) {
+  if (toolCount === 0 && !showUsage) {
     const reasoningText = parts
       .filter((part) => part.type === 'reasoning')
       .map((part) => (part as any).text || '')
@@ -95,6 +100,7 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
           <span className="font-medium">Activity</span>
           <span className="tabular-nums">{toolCount} {toolCount === 1 ? 'call' : 'calls'}</span>
           {isStreaming && <span className="tabular-nums">{elapsed}s</span>}
+          {showUsage && <UsageCounters tokens={tokens} contextUsed={contextUsed} isStreaming={isStreaming} />}
           {hasRunningTool && (
             <span className="flex items-center gap-1 text-[var(--color-accent)]">
               <Sparkles size={12} className="animate-spin-slow" />Running
@@ -116,6 +122,7 @@ export function StackBlock({ parts, isStreaming }: StackBlockProps) {
 
       {expanded && (
         <div className="border-t border-[var(--color-border)]/50 animate-fade-in">
+          {showUsage && !errorsOnly && <UsageDetails tokens={tokens} isStreaming={isStreaming} />}
           {activityRows(parts).map(({ part, count }, idx) => {
             if (errorsOnly && (part.type !== 'tool' || part.state.status !== 'error')) return null
             if (part.type === 'reasoning') {

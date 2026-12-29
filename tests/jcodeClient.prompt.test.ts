@@ -661,3 +661,28 @@ it.each([
   expect(useNativeRosters.getState().root.workers[0].state.status)
     .toBe(stopReason === 'max_tokens' ? 'error' : 'completed')
 })
+
+it('uses only the matching prompt final usage and treats live context as a separate snapshot', async () => {
+  vi.resetModules()
+  let emit: (event: any) => void = () => {}
+  listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {
+    emit = event => callback({ payload: { sessionId: 'usage-root', event } })
+    return unlistenMock
+  })
+  invokeMock.mockImplementation(async (command: string) => {
+    if (command === 'jcode_read_global_instructions') return { content: '' }
+    if (command !== 'jcode_prompt') return undefined
+    for (const [sessionId, used] of [['usage-root', 120], ['child', 999], ['usage-root', 80], ['usage-root', -1]]) {
+      emit({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', used } } })
+    }
+    emit({ id: 41, result: { stopReason: 'end_turn', usage: { inputTokens: 999, outputTokens: 999 } } })
+    emit({ id: 42, result: { stopReason: 'end_turn', usage: { inputTokens: 18400, outputTokens: 1200 } } })
+    return 42
+  })
+  const { prompt, subscribeStream } = await import('../src/utils/jcodeClient')
+  const onUsage = vi.fn()
+  const unsubscribe = await subscribeStream('usage-root', { onUsage })
+  await expect(prompt('usage-root', 'work')).resolves.toEqual({ text: '', tokens: { input: 18400, output: 1200 } })
+  expect(onUsage.mock.calls).toEqual([[120], [80]])
+  unsubscribe()
+})

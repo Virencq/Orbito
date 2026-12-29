@@ -181,7 +181,11 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
 
   const subscribeStream = useCallback(async (jcodeSessionId: string, sid: string) => {
     streamUnsubsRef.current.get(jcodeSessionId)?.()
+    const messageId = useAppStore.getState().streamingMessage[sid]?.messageID
     const unsubscribe = await JCode.subscribeStream(jcodeSessionId, {
+      onUsage: used => {
+        if (messageId && used >= 0) useAppStore.getState().updateContextUsed(sid, messageId, used)
+      },
       onText: (partPid, delta) => {
         if (!delta || !useAppStore.getState().streamingMessage[sid]) return
         const timing = promptTimingsRef.current.get(sid)
@@ -712,7 +716,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             if (pid) void JCode.deleteSession(pid).catch(() => {})
           }
           setError(result.error)
-          if (!editId && useAppStore.getState().streamingMessage[sid]?.parts.length) finishStreaming(sid)
+          if (!editId && (result.tokens || useAppStore.getState().streamingMessage[sid]?.parts.length)) finishStreaming(sid, result.tokens)
           usePetStore.getState().onError()
           if (getVoiceConversation().active) {
             setVoiceConversation(false, 'error', result.error)
@@ -746,7 +750,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         }
 
         const completedMessage: KiloMessage = {
-          info: { id: msgID, sessionID: sid, role: 'assistant', time: { created: Date.now() } },
+          info: { id: msgID, sessionID: sid, tokens: result.tokens, role: 'assistant', time: { created: Date.now() } },
           parts: accumulatedParts,
         }
 

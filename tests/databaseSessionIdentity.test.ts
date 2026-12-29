@@ -90,3 +90,16 @@ it('restores the original prompt before an assistant-first conversation without 
   select.mockResolvedValueOnce([{ role: 'user', created_at: 99 }])
   await expect(db.restoreInitialPrompt('old-chat', 'duplicate')).rejects.toThrow('not missing')
 })
+
+it('round-trips reported per-turn usage through persisted message metadata', async () => {
+  const db = await import('../src/utils/database')
+  const { sessionUsage } = await import('../src/utils/tokenUsage')
+  execute.mockReset().mockResolvedValue(undefined)
+  const info = { id: 'answer', sessionID: 'usage-chat', role: 'assistant', time: { created: 1 }, tokens: { input: 18400, output: 0 } }
+  await db.saveMessage('answer', 'usage-chat', 'assistant', [], info)
+  const [id, session_id, role, parts, serializedInfo, created_at] = execute.mock.calls[0][1]
+  select.mockResolvedValueOnce([{ id, session_id, role, parts, info: serializedInfo, created_at }])
+  const restored = await db.getMessages('usage-chat')
+  expect(restored[0].info.tokens).toEqual(info.tokens)
+  expect(sessionUsage(restored)).toEqual({tokens: info.tokens, partial: false})
+})

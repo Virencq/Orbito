@@ -18,12 +18,13 @@ interface MessageBlock {
 
 interface MessageItemProps {
   message: KiloMessage
+  contextUsed?: number
   isStreaming?: boolean
   onEdit?: (message: KiloMessage, revision: string) => void
   onDelete?: (message: KiloMessage) => void
 }
 
-export const MessageItem = memo(function MessageItem({ message, isStreaming = false, onEdit, onDelete }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, isStreaming = false, contextUsed, onEdit, onDelete }: MessageItemProps) {
   const { t } = useTranslation()
   const [revision, setRevision] = useState<string | null>(null)
   const isUser = message.info.role === 'user'
@@ -37,6 +38,8 @@ export const MessageItem = memo(function MessageItem({ message, isStreaming = fa
   // Part grouping allocates block arrays; memoize it so unrelated parent/store
   // renders do not regroup a completed message.
   const blocks = useMemo(() => groupPartsIntoBlocks(message.parts), [message.parts])
+
+  const firstStack = blocks.findIndex(block => block.type === 'stack')
 
   const isThinking = useMemo(() => {
     if (!isStreaming) return false
@@ -147,10 +150,13 @@ export const MessageItem = memo(function MessageItem({ message, isStreaming = fa
 
             <div className="relative">
               <div className="space-y-4">
+                {(message.info.tokens || contextUsed !== undefined) && firstStack < 0 && (
+                  <StackBlock parts={[]} showUsage isStreaming={isStreaming} tokens={message.info.tokens} contextUsed={contextUsed} />
+                )}
                 {blocks.map((block, idx) => {
                   switch (block.type) {
                     case 'stack':
-                      return <StackBlock key={`stack-${idx}`} parts={block.parts} isStreaming={isStreaming} />
+                      return <StackBlock key={`stack-${idx}`} parts={block.parts} isStreaming={isStreaming} showUsage={idx === firstStack && (!!message.info.tokens || contextUsed !== undefined || block.parts.some(part => part.type === 'tool'))} tokens={idx === firstStack ? message.info.tokens : undefined} contextUsed={idx === firstStack ? contextUsed : undefined} />
                     case 'text':
                       return <MainTextBlock key={`text-${idx}`} parts={block.parts} isStreaming={isStreaming} isDocument={isDocument} />
                   }
@@ -171,9 +177,6 @@ export const MessageItem = memo(function MessageItem({ message, isStreaming = fa
               />
               {!isStreaming && message.info.cost !== undefined && (
                 <div className="text-[10px] font-bold text-text-tertiary tracking-[0.1em] uppercase flex items-center gap-3 opacity-50">
-                  {message.info.tokens && (
-                    <span>{(message.info.tokens.input ?? 0) + (message.info.tokens.output ?? 0)} tokens</span>
-                  )}
                   {message.info.cost > 0 && (
                     <span className="text-accent/90">${message.info.cost.toFixed(5)}</span>
                   )}

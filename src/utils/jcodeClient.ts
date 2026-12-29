@@ -1,3 +1,4 @@
+import { turnUsage, type TokenUsage } from './tokenUsage'
 import { readTarget } from './toolPath'
 import { isFailedSwarmAwaitUpdate } from './nativeAwait'
 import { forgetRoster, markNativeRosterClosed, reportNativeNotice, reportNativeWorker, unfinishedWorkerCount, useNativeRosters } from './swarmRoster'
@@ -52,6 +53,7 @@ export function invalidateGlobalInstructionsCache() {
 }
 
 export interface JCodePromptResult {
+  tokens?: TokenUsage;
   text: string;
   error?: string;
   /** Native workers blocked dispatch or were unfinished when the coordinator ended. */
@@ -139,7 +141,7 @@ function extractUpdate(root: string, event: any, handlers: StreamHandlers) {
     // child answer chunks and tool IDs must not become coordinator output.
     if (typeof p.sessionId === 'string' && p.sessionId !== root &&
         kind !== 'subagent_update' && kind !== 'notice') return;
-    if (kind === 'usage_update' && typeof update.used === 'number' && Number.isFinite(update.used)) {
+    if (kind === 'usage_update' && typeof update.used === 'number' && Number.isSafeInteger(update.used) && update.used >= 0) {
       handlers.onUsage?.(update.used)
     } else if (kind === 'notice' && typeof update.title === 'string') {
       handlers.onNotice?.(update);
@@ -517,13 +519,14 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
     resolveCompletion = resolve
   })
 
+  let tokens: TokenUsage | undefined
   const finish = (result: JCodePromptResult) => {
     if (settled) return
     settled = true
     options.signal?.removeEventListener('abort', abort)
     if (deadline !== undefined) clearTimeout(deadline)
     if (registeredHandler && completionHandlers.get(sessionId) === registeredHandler) completionHandlers.delete(sessionId)
-    resolveCompletion(result)
+    resolveCompletion(tokens ? { ...result, tokens } : result)
   }
 
   const interrupt = (error: string) => {
@@ -596,7 +599,8 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
       }
       if (rpc?.error && !rpc?.method) {
         finish({ text: '', error: String(rpc.error?.message || rpc.error) })
-      } else if (rpc?.result?.stopReason) {
+      } else if (!rpc?.method && rpc?.result?.stopReason) {
+        tokens = turnUsage(rpc.result.usage)
         const reason = rpc.result.stopReason
         const roster = useNativeRosters.getState()[sessionId]
         const unfinished = roster?.connected ? unfinishedWorkerCount(roster.workers) : 0
