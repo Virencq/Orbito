@@ -322,6 +322,53 @@ impl Scan {
     }
 }
 
+// Standard Claude Desktop MCP config is separate from Claude-3p history.
+// Never send launch arguments or credentials across IPC just to list servers.
+fn desktop_mcp_configs() -> Result<Vec<Value>, String> {
+    let mut dirs = roots();
+    if let Some(appdata) = env::var_os("APPDATA") {
+        dirs.insert(0, PathBuf::from(appdata).join("Claude"));
+    } else if let Some(home) = home() {
+        dirs.insert(0, home.join(if cfg!(target_os = "macos") {
+            "Library/Application Support/Claude"
+        } else { ".config/Claude" }));
+    }
+    let mut configs = Vec::new();
+    for dir in dirs {
+        let path = dir.join("claude_desktop_config.json");
+        if !path.exists() { continue; }
+        let raw = read(&path).ok_or("Cannot safely read Claude Desktop MCP config")?;
+        let config: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Invalid Claude Desktop MCP config: {e}"))?;
+        configs.push(config);
+    }
+    Ok(configs)
+}
+
+#[tauri::command]
+pub fn list_claude_mcp_servers() -> Result<Value, String> {
+    let mut names = std::collections::BTreeSet::new();
+    for cfg in desktop_mcp_configs()? {
+        if let Some(servers) = cfg["mcpServers"].as_object() {
+            names.extend(servers.keys().cloned());
+        }
+    }
+    Ok(json!(names))
+}
+
+pub(crate) fn read_desktop_mcp_server(name: &str) -> Result<Value, String> {
+    let mut entry = None;
+    for cfg in desktop_mcp_configs()? {
+        if let Some(server) = cfg["mcpServers"].get(name) {
+            if entry.as_ref().is_some_and(|existing| existing != server) {
+                return Err(format!("Conflicting Claude Desktop definitions for '{name}'"));
+            }
+            entry = Some(server.clone());
+        }
+    }
+    entry.ok_or_else(|| format!("Claude Desktop MCP server '{name}' not found"))
+}
+
 fn skill_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<_> = roots.iter().map(|p| p.join("skills")).collect();
     if !roots.is_empty() {

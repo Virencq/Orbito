@@ -635,7 +635,8 @@ pub fn jcode_runtime_info() -> Result<Value, String> {
     let compaction_enabled = compaction.and_then(|v| v.get("enabled")).and_then(Value::as_bool).unwrap_or(false);
     let compaction_threshold = compaction.and_then(|v| v.get("threshold")).and_then(Value::as_f64);
     let disabled_skills = config.get("disabled_skills").and_then(Value::as_array).map(|v| v.len()).unwrap_or(0);
-    let mcp_configured = config.get("mcp_servers").and_then(Value::as_object).map(|v| v.len()).unwrap_or(0);
+    let mcp_configured = std::fs::read_to_string(&mcp_path).ok().and_then(|raw| parse_mcp_json(&raw).ok())
+        .and_then(|v| v.get("mcpServers").or_else(|| v.get("servers")).and_then(Value::as_object).map(|m| m.len())).unwrap_or(0);
 
     Ok(json!({
         "installed": true,
@@ -842,7 +843,8 @@ pub async fn jcode_doctor() -> Result<Value, String> {
 static MCP_CONFIG_EDIT: Mutex<()> = Mutex::new(());
 
 fn set_mcp_disabled(config: &mut Value, name: &str, disabled: bool) -> Result<(), String> {
-    let entry = config.get_mut("mcpServers").and_then(Value::as_object_mut)
+    let key = if config.get("mcpServers").is_some() { "mcpServers" } else { "servers" };
+    let entry = config.get_mut(key).and_then(Value::as_object_mut)
         .and_then(|servers| servers.get_mut(name)).and_then(Value::as_object_mut)
         .ok_or_else(|| format!("Native JCode MCP server '{name}' not found in user mcp.json."))?;
     entry.insert("disabled".into(), json!(disabled));
@@ -857,13 +859,17 @@ pub fn jcode_set_mcp_disabled(name: String, disabled: bool) -> Result<(), String
         .map(PathBuf::from).ok_or("Unable to resolve the user home directory.")?;
     let path = home.join(".jcode").join("mcp.json");
     let raw = std::fs::read_to_string(&path).map_err(|e| format!("Cannot read JCode MCP configuration: {e}"))?;
-    let mut config: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JCode MCP configuration: {e}"))?;
+    let mut config: Value = parse_mcp_json(&raw)?;
     set_mcp_disabled(&mut config, &name, disabled)?;
     let content = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
     if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
         return Err("JCode MCP configuration changed concurrently; refresh and retry.".into());
     }
-    write_private_file(&path, &content)
+    if config != parse_mcp_json(&raw)? {
+        write_private_file(&path.with_extension(format!("json.bak-{}", uuid::Uuid::new_v4())), raw.as_bytes())?;
+        write_private_file(&path, &content)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -887,136 +893,311 @@ mod mcp_toggle_tests {
 
 #[tauri::command]
 pub fn jcode_sync_mcp_config(servers: Value) -> Result<Value, String> {
+    // Compatibility entry point for older frontends: merge only, never delete
+    // or replace an independent native server from a potentially stale UI snapshot.
+    let mut entries = serde_json::Map::new();
+    for server in servers.as_array().ok_or("Expected an array of MCP servers")? {
+        let mut entry = server.as_object().ok_or("Invalid MCP server")?.clone();
+        let name = entry.remove("name").and_then(|v| v.as_str().map(str::to_owned)).ok_or("Missing MCP name")?;
+        for key in ["nativeConfigured", "hasStoredSecrets", "auth", "toolFilter"] { entry.remove(key); }
+        if entries.insert(name, Value::Object(entry)).is_some() { return Err("Duplicate MCP server name".into()); }
+    }
+    let path = native_mcp_path()?;
+    if !entries.is_empty() { register_mcp_entries(&path, &entries)?; }
+    let config = if path.exists() { parse_mcp_json(&std::fs::read_to_string(&path).map_err(|e| e.to_string())?)? } else { json!({}) };
+    let count = config.get("mcpServers").or_else(|| config.get("servers")).and_then(Value::as_object).map_or(0, |s| s.len());
+    Ok(json!({"path":path.to_string_lossy(),"servers":count}))
+}
+
+// Explicit additions are merge-only. A same-name entry is never silently replaced,
+// including credentials or fields added by a newer JCode version.
+fn merge_mcp_entries(config: &mut Value, entries: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let root = config.as_object_mut().ok_or("JCode MCP config root must be an object")?;
+    if root.contains_key("servers") && root.contains_key("mcpServers") { return Err("Ambiguous MCP config: both servers and mcpServers exist".into()); }
+    let key = if root.contains_key("servers") { "servers" } else { "mcpServers" };
+    let servers = root.entry(key).or_insert_with(|| json!({}))
+        .as_object_mut().ok_or("JCode mcpServers must be an object")?;
+    for (name, entry) in entries {
+        if name.trim().is_empty() || name.chars().any(char::is_control) || name.starts_with('-') {
+            return Err("Invalid MCP server name".into());
+        }
+        if !entry.is_object() || (!entry["command"].as_str().is_some_and(|v| !v.trim().is_empty())
+            && !entry["url"].as_str().is_some_and(|v| !v.trim().is_empty())) {
+            return Err(format!("MCP server '{name}' needs a command or URL"));
+        }
+        if let Some(current) = servers.get(name) {
+            if current != entry {
+                return Err(format!("MCP server '{name}' already exists in JCode; no configuration was changed."));
+            }
+        }
+    }
+    servers.extend(entries.clone());
+    Ok(())
+}
+
+fn native_mcp_path() -> Result<PathBuf, String> {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+        .map(|home| PathBuf::from(home).join(".jcode/mcp.json"))
+        .ok_or_else(|| "Unable to resolve the user home directory.".into())
+}
+
+fn parse_mcp_json(raw: &str) -> Result<Value, String> {
+    serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Invalid MCP JSON: {e}"))
+}
+
+fn prepare_native_mcp_entry(entry: &Value, launcher: &std::path::Path) -> Result<Value, String> {
+    let mut result = entry.clone();
+    let obj = result.as_object_mut().ok_or("Invalid MCP server definition")?;
+    let has_command = obj.get("command").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    let has_url = obj.get("url").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    if has_command == has_url { return Err("Supply exactly one MCP command or URL".into()); }
+    if let Some(args) = obj.get("args") {
+        if !args.as_array().is_some_and(|a| a.iter().all(Value::is_string)) { return Err("MCP args must be an array of strings".into()); }
+    }
+    for key in ["env", "headers"] {
+        if let Some(values) = obj.get(key) {
+            if !values.as_object().is_some_and(|m| m.values().all(Value::is_string)) { return Err(format!("MCP {key} must be an object of strings")); }
+        }
+    }
+    if let Some(value) = obj.get("cwd") {
+        if !value.is_string() { return Err("MCP cwd must be a string".into()); }
+    }
+    let cwd = obj.get("cwd").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned);
+    if let Some(cwd) = cwd {
+        if obj.get("orbitoCommand").is_some() { return Err("Already wrapped MCP entries must be managed in the native configuration".into()); }
+        let path = PathBuf::from(&cwd);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("MCP working directory must be an existing absolute directory".into());
+        }
+        let command = obj.get("command").and_then(Value::as_str).ok_or("A working directory requires a stdio command")?.to_owned();
+        let args = obj.get("args").cloned().unwrap_or_else(|| json!([]));
+        let args = args.as_array().ok_or("MCP args must be an array")?;
+        if args.iter().any(|arg| !arg.is_string()) { return Err("MCP args must be strings".into()); }
+        let mut launch_args = vec![json!("--mcp-stdio-launch"), json!(cwd), json!(command)];
+        launch_args.extend(args.iter().cloned());
+        obj.insert("orbitoCommand".into(), json!(command));
+        obj.insert("command".into(), json!(launcher.to_string_lossy()));
+        obj.insert("args".into(), json!(launch_args));
+    }
+    Ok(result)
+}
+
+fn register_mcp_entries(path: &std::path::Path, entries: &serde_json::Map<String, Value>) -> Result<(), String> {
     let _guard = MCP_CONFIG_EDIT.lock().map_err(|e| e.to_string())?;
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from).ok_or("Unable to resolve the user home directory.")?;
-    let dir = home.join(".jcode");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create JCode config directory: {e}"))?;
-    let path = dir.join("mcp.json");
-
-    let mut desired = serde_json::Map::new();
-    if let Some(items) = servers.as_array() {
-        for server in items {
-            if server.get("type").and_then(Value::as_str).unwrap_or("stdio") != "stdio" {
-                continue;
-            }
-            let Some(name) = server.get("name").and_then(Value::as_str) else { continue };
-            let Some(command) = server.get("command").and_then(Value::as_str) else { continue };
-            if server.get("disabled").and_then(Value::as_bool).unwrap_or(false) {
-                continue;
-            }
-            let mut entry = serde_json::Map::new();
-            entry.insert("command".into(), Value::String(command.to_string()));
-            if let Some(args) = server.get("args") { entry.insert("args".into(), args.clone()); }
-            if let Some(env) = server.get("env") { entry.insert("env".into(), env.clone()); }
-            desired.insert(name.to_string(), Value::Object(entry));
-        }
-    }
-
-    let managed_path = dir.join("cowork-mcp-managed.json");
-    // New manifests store the exact config Orbito last wrote. Older versions
-    // stored only names; those names cannot prove that a user has not edited
-    // an entry, so legacy entries are deliberately treated conservatively.
-    let previous_manifest: Value = match std::fs::read_to_string(&managed_path) {
-        Ok(raw) => serde_json::from_str(&raw)
-            .map_err(|e| format!("Invalid Orbito MCP ownership manifest at {}: {e}", managed_path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(format!("Failed to read {}: {e}", managed_path.display())),
+    let original = match std::fs::read_to_string(path) {
+        Ok(raw) => Some(raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Cannot read JCode MCP config: {e}")),
     };
-    let previous_values = previous_manifest.as_object();
-    let legacy_names: Vec<String> = previous_manifest.as_array()
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default();
-
-    // Fail closed: never replace a malformed existing file with an empty
-    // object. That would silently erase the user's JCode MCP configuration.
-    let mut config = if path.exists() {
-        let raw = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-        serde_json::from_str::<Value>(&raw)
-            .map_err(|e| format!("Invalid JSON in {}; refusing to overwrite it: {e}", path.display()))?
-    } else {
-        json!({})
+    let mut config = match &original {
+        Some(raw) => parse_mcp_json(raw)?,
+        None => json!({}),
     };
-    if !config.is_object() {
-        return Err(format!("Invalid JCode MCP config at {}: root must be a JSON object; refusing to overwrite it.", path.display()));
+    let before = config.clone();
+    let launcher = std::env::current_exe().map_err(|e| e.to_string())?;
+    let prepared = entries.iter().map(|(name, entry)| Ok((name.clone(), prepare_native_mcp_entry(entry, &launcher)?)))
+        .collect::<Result<serde_json::Map<String, Value>, String>>()?;
+    merge_mcp_entries(&mut config, &prepared)?;
+    if config == before { return Ok(()); }
+    // Keep a private copy before changing the native config. No OAuth files are touched.
+    if let Some(raw) = &original {
+        let backup = path.with_extension(format!("json.bak-{}", uuid::Uuid::new_v4()));
+        write_private_file(&backup, raw.as_bytes())?;
     }
-
-    let root = config.as_object_mut().ok_or("Invalid JCode MCP config.")?;
-    if root.get("mcpServers").is_some_and(|v| !v.is_object()) {
-        return Err(format!("Invalid JCode MCP config at {}: mcpServers must be an object; refusing to overwrite it.", path.display()));
-    }
-    let existing = root.entry("mcpServers").or_insert_with(|| json!({}));
-    let map = existing.as_object_mut().ok_or("JCode mcpServers must be an object.")?;
-
-    // Remove stale entries only when the on-disk value still exactly matches
-    // the snapshot Orbito recorded. If a user edited an entry after sync, it
-    // is no longer safe for Orbito to claim or delete it.
-    if let Some(previous) = previous_values {
-        for (name, last_written) in previous {
-            if !desired.contains_key(name) && map.get(name) == Some(last_written) {
-                map.remove(name);
-            }
-        }
-    }
-
-    // Never overwrite a same-name JCode entry unless the manifest proves it
-    // is the unchanged entry Orbito previously managed. This avoids losing
-    // independently configured MCP servers through name collisions.
-    for (name, new_value) in &desired {
-        if let Some(current) = map.get(name) {
-            let owned_and_unchanged = previous_values
-                .and_then(|previous| previous.get(name))
-                .is_some_and(|last_written| last_written == current);
-            if !owned_and_unchanged {
-                let legacy_claim = legacy_names.iter().any(|managed_name| managed_name == name);
-                let detail = if legacy_claim {
-                    "a legacy ownership record has no value snapshot"
-                } else {
-                    "the entry is not owned by Orbito"
-                };
-                return Err(format!(
-                    "MCP server name conflict for '{name}' in {} ({detail}). Rename the Orbito server or resolve the conflict manually; the existing JCode configuration was left unchanged.",
-                    path.display()
-                ));
-            }
-        }
-        map.insert(name.clone(), new_value.clone());
-    }
-
-    let server_count = map.len();
-    // Persist the ownership snapshot before the config. If the second write
-    // fails, the next run can safely reconcile by comparing exact values.
-    let manifest = Value::Object(desired.clone());
-    write_private_file(
-        &managed_path,
-        &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
-    )?;
-
-    let content = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
-    write_private_file(&path, &content)?;
-    Ok(json!({"path": path.to_string_lossy(), "servers": server_count}))
+    let current = match std::fs::read_to_string(path) {
+        Ok(raw) => Some(raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    if current != original { return Err("JCode MCP configuration changed concurrently; retry.".into()); }
+    write_private_file(path, &serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?)
 }
 
-fn is_sensitive_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "AUTH", "CREDENTIAL"]
-        .iter()
-        .any(|needle| upper.contains(needle))
+#[tauri::command]
+pub fn jcode_register_mcp_servers(servers: Value) -> Result<(), String> {
+    let entries = servers.as_object().ok_or("Expected a map of MCP servers")?;
+    if entries.is_empty() { return Err("No MCP servers selected".into()); }
+    register_mcp_entries(&native_mcp_path()?, entries)
 }
 
-fn redact_mcp_secrets(mut config: Value) -> Value {
-    if let Some(servers) = config.get_mut("mcpServers").and_then(Value::as_object_mut) {
-        for server in servers.values_mut() {
-            if let Some(env) = server.get_mut("env").and_then(Value::as_object_mut) {
-                for (key, value) in env.iter_mut() {
-                    if is_sensitive_env_key(key) && value.as_str().is_some_and(|s| !s.is_empty()) {
-                        *value = Value::String(String::new());
-                    }
+#[tauri::command]
+pub fn jcode_import_claude_mcp(name: String, cwd: Option<String>, enable: bool) -> Result<(), String> {
+    let mut entry = crate::claude_import::read_desktop_mcp_server(&name)?;
+    let obj = entry.as_object_mut().ok_or("Invalid Claude MCP server")?;
+    if let Some(cwd) = cwd.filter(|s| !s.trim().is_empty()) {
+        if !PathBuf::from(&cwd).is_absolute() || !PathBuf::from(&cwd).is_dir() {
+            return Err("MCP working directory must be an existing absolute directory".into());
+        }
+        obj.insert("cwd".into(), json!(cwd));
+    }
+    if enable {
+        obj.insert("disabled".into(), json!(false));
+        if obj.contains_key("enabled") { obj.insert("enabled".into(), json!(true)); }
+    }
+    let mut entries = serde_json::Map::new();
+    entries.insert(name, entry);
+    register_mcp_entries(&native_mcp_path()?, &entries)
+}
+
+#[tauri::command]
+pub async fn jcode_test_mcp_server(name: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use wait_timeout::ChildExt;
+        let raw = std::fs::read_to_string(native_mcp_path()?).map_err(|e| e.to_string())?;
+        let config = parse_mcp_json(&raw)?;
+        let entry = config.get("mcpServers").or_else(|| config.get("servers")).and_then(|v| v.get(&name)).ok_or("Server is not registered in JCode")?;
+        if name.starts_with('-') || entry["disabled"] == json!(true) || entry["enabled"] == json!(false) {
+            return Err("Enable the configured MCP server before testing".into());
+        }
+        let mut command = Command::new(find_jcode()?);
+        configure_no_console(&mut command);
+        if let Some(home) = native_mcp_path()?.parent().and_then(|p| p.parent()) { command.current_dir(home); }
+        command.args(["mcp", "test", &name]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|e| format!("Cannot start JCode MCP test: {e}"))?;
+        #[cfg(windows)]
+        let _job = crate::mcp_manager::attach_kill_on_close_job(&child);
+        let stdout = child.stdout.take().ok_or("Missing CLI stdout")?;
+        let stderr = child.stderr.take().ok_or("Missing CLI stderr")?;
+        // Drain both pipes concurrently so a verbose server cannot block its test.
+        let read_output = |mut stream: Box<dyn Read + Send>| thread::spawn(move || {
+            let mut captured = Vec::new();
+            let _ = (&mut stream).take(64 * 1024).read_to_end(&mut captured);
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+            String::from_utf8_lossy(&captured).into_owned()
+        });
+        let out = read_output(Box::new(stdout));
+        let err = read_output(Box::new(stderr));
+        let status = match child.wait_timeout(Duration::from_secs(45)).map_err(|e| e.to_string())? {
+            Some(status) => status,
+            None => { let _ = child.kill(); let _ = child.wait(); return Err("JCode MCP test timed out after 45 seconds".into()); }
+        };
+        // Never expose raw credentials from the native config in UI diagnostics.
+        #[cfg(windows)]
+        drop(_job); // Ensure any leftover descendants cannot keep output pipes open.
+        let stdout = out.join().unwrap_or_default();
+        let lines: Vec<_> = stdout.lines().collect();
+        let tools: Vec<_> = lines.iter().position(|line| line.starts_with("Tools: "))
+            .and_then(|pos| lines[pos].trim_start_matches("Tools: ").parse::<usize>().ok().map(|count| (pos, count)))
+            .map(|(pos,count)| lines.iter().skip(pos + 1).take(count).filter_map(|line| {
+                let name = line.strip_prefix("  ")?;
+                if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) { return None; }
+                Some(name.to_owned())
+            }).collect()).unwrap_or_default();
+        let mut output = format!("{}\n{}", stdout, err.join().unwrap_or_default());
+        for key in ["env", "headers"] {
+            if let Some(values) = entry[key].as_object() {
+                for value in values.values().filter_map(Value::as_str).filter(|v| !v.is_empty()) {
+                    output = output.replace(value, "[redacted]");
                 }
             }
         }
+        if let Some(args) = entry["args"].as_array() {
+            // Avoid echoing sensitive arguments (the CLI may print failed commands).
+            for value in args.iter().filter_map(Value::as_str).filter(|v| v.len() >= 4) {
+                output = output.replace(value, "[redacted argument]");
+            }
+        }
+        if let Some(url) = entry["url"].as_str().filter(|v| !v.is_empty()) {
+            output = output.replace(url, "[redacted endpoint]");
+        }
+        let output = output.lines().map(|line| {
+            let lower = line.to_ascii_lowercase();
+            if ["authorization", "bearer ", "password", "api_key", "token=", "secret="].iter().any(|k| lower.contains(k)) {
+                "[redacted diagnostic line]"
+            } else { line }
+        }).collect::<Vec<_>>().join("\n");
+        Ok(json!({"success":status.success(), "tools":tools, "output":output.chars().take(8000).collect::<String>()}))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod native_mcp_registration_tests {
+    use super::*;
+    #[test]
+    fn merge_preserves_independent_servers_and_credentials() {
+        let mut cfg = json!({"mcpServers":{"other":{"command":"node","env":{"TOKEN":"existing"}}},"extra":42});
+        let initial = cfg.clone();
+        let entry = json!({"local":{"command":"python","args":["-P","-m","example","mcp"],"cwd":"E:\\example","env":{"TOKEN":"new"}}});
+        merge_mcp_entries(&mut cfg, entry.as_object().unwrap()).unwrap();
+        assert_eq!(cfg["mcpServers"]["local"], entry["local"]);
+        assert_eq!(cfg["mcpServers"]["other"], initial["mcpServers"]["other"]);
+        assert_eq!(cfg["extra"], initial["extra"]);
+        assert!(merge_mcp_entries(&mut cfg, entry.as_object().unwrap()).is_ok());
+        let before = cfg.clone();
+        let conflict = json!({"local":{"command":"different"},"another":{"command":"node"}});
+        assert!(merge_mcp_entries(&mut cfg, conflict.as_object().unwrap()).is_err());
+        assert_eq!(cfg, before);
     }
-    config
+    #[test]
+    fn stdio_launcher_preserves_argument_boundaries_and_working_directory() {
+        let cwd = std::env::temp_dir();
+        let entry = json!({"command":"python","args":["-P","-m","example","arg with spaces"],"cwd":cwd,"env":{"TOKEN":"value"}});
+        let prepared = prepare_native_mcp_entry(&entry, std::path::Path::new("orbito.exe")).unwrap();
+        assert_eq!(prepared["command"], "orbito.exe");
+        assert_eq!(prepared["args"], json!(["--mcp-stdio-launch",cwd,"python","-P","-m","example","arg with spaces"]));
+        assert_eq!(prepared["env"], entry["env"]);
+    }
+    #[test]
+    fn merge_supports_native_servers_alias_without_creating_duplicate_key() {
+        let mut cfg = json!({"servers":{"old":{"command":"node"}}});
+        let entries = json!({"new":{"command":"python"}});
+        merge_mcp_entries(&mut cfg, entries.as_object().unwrap()).unwrap();
+        assert_eq!(cfg["servers"]["new"], entries["new"]);
+        assert!(cfg.get("mcpServers").is_none());
+    }
+    #[test]
+    fn disk_registration_keeps_backup_and_fails_closed_on_collision() {
+        let dir = std::env::temp_dir().join(format!("orbito-mcp-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mcp.json");
+        let original = json!({"mcpServers":{"existing":{"command":"node","env":{"TOKEN":"secret"}}},"extra":7});
+        let raw = original.to_string();
+        std::fs::write(&path, &raw).unwrap();
+        let entries = json!({"new":{"command":"python","args":["-m","example"]}});
+        register_mcp_entries(&path, entries.as_object().unwrap()).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let parsed = parse_mcp_json(&saved).unwrap();
+        assert_eq!(parsed["mcpServers"]["existing"], original["mcpServers"]["existing"]);
+        assert_eq!(parsed["mcpServers"]["new"], entries["new"]);
+        assert!(std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).any(|entry| {
+            entry.file_name().to_string_lossy().starts_with("mcp.json.bak-")
+                && std::fs::read_to_string(entry.path()).ok().as_deref() == Some(raw.as_str())
+        }));
+        let conflict = json!({"existing":{"command":"overwrite"}});
+        assert!(register_mcp_entries(&path, conflict.as_object().unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn native_discovery_never_exports_credentials() {
+        let value = json!({"mcpServers":{"remote":{"url":"https://example.test/secret","headers":{"Authorization":"secret"},"env":{"OTHER":"secret"},"args":["secret"]}},"secret":"secret"});
+        let safe = redact_mcp_secrets(value);
+        assert!(!safe.to_string().contains("secret"));
+        assert_eq!(safe["mcpServers"]["remote"]["url"], "[configured endpoint]");
+    }
+    #[test]
+    fn parses_windows_utf8_bom() {
+        assert!(parse_mcp_json("\u{feff}{\"mcpServers\":{}}").is_ok());
+    }
+}
+
+fn redact_mcp_secrets(config: Value) -> Value {
+    let mut safe = serde_json::Map::new();
+    if let Some(servers) = config.get("mcpServers").or_else(|| config.get("servers")).and_then(Value::as_object) {
+        for (name, server) in servers {
+            let mut item = serde_json::Map::new();
+            for key in ["command", "orbitoCommand", "cwd", "type", "enabled", "disabled"] {
+                if let Some(value) = server.get(key) { item.insert(key.into(), value.clone()); }
+            }
+            // Endpoint URLs and launch arguments can contain arbitrary secrets.
+            if server.get("url").is_some_and(Value::is_string) {
+                item.insert("url".into(), json!("[configured endpoint]"));
+            }
+            safe.insert(name.clone(), Value::Object(item));
+        }
+    }
+    json!({"mcpServers":safe})
 }
 
 /// Read JCode's on-disk MCP configuration so the settings UI can import servers
@@ -1033,8 +1214,10 @@ pub fn jcode_read_mcp_config() -> Result<Value, String> {
     }
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    let parsed = serde_json::from_str::<Value>(&raw)
-        .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?;
+    let parsed = parse_mcp_json(&raw)?;
+    if !parsed.is_object() || parsed.get("mcpServers").or_else(|| parsed.get("servers")).is_some_and(|v| !v.is_object()) {
+        return Err("Invalid native MCP configuration shape".into());
+    }
     Ok(redact_mcp_secrets(parsed))
 }
 

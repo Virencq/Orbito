@@ -58,7 +58,7 @@ fn configure_sanitized_environment(cmd: &mut Command, env: &HashMap<String, Stri
 }
 
 #[cfg(windows)]
-struct WindowsJob(usize);
+pub(crate) struct WindowsJob(usize);
 
 #[cfg(windows)]
 impl Drop for WindowsJob {
@@ -71,7 +71,7 @@ impl Drop for WindowsJob {
 }
 
 #[cfg(windows)]
-fn attach_kill_on_close_job(child: &Child) -> Option<WindowsJob> {
+pub(crate) fn attach_kill_on_close_job(child: &Child) -> Option<WindowsJob> {
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {

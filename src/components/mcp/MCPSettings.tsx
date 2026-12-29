@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { confirm } from '@tauri-apps/plugin-dialog';
 import { useTranslation } from 'react-i18next';
 import {
   Server,
@@ -18,7 +20,7 @@ import type { MCPServerConfig, MCPTransportType, MCPTool, MCPResource } from '..
 
 export function MCPSettings() {
   const { t } = useTranslation();
-  const { servers, serverStatuses, removeServer, toggleServer, refreshServer, refreshAllServers } =
+  const { servers, serverStatuses, removeServer, toggleServer, refreshServer, refreshAllServers, importClaudeServer, registerSavedServer } =
     useMCPStore();
   const [showAddModal, setShowAddModal] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
@@ -32,8 +34,26 @@ export function MCPSettings() {
   };
   const [expandedServer, setExpandedServer] = useState<string | null>(null);
 
+  const [claudeNames, setClaudeNames] = useState<string[] | null>(null);
+  const [claudeName, setClaudeName] = useState('');
+  const [claudeCwd, setClaudeCwd] = useState('');
   const handleRefreshAll = async () => {
-    await refreshAllServers();
+    setError(null);
+    try { await refreshAllServers(true); } catch (e) { setError(String(e)); }
+  };
+  const scanClaude = async () => {
+    setError(null);
+    try {
+      const names = await invoke<string[]>('list_claude_mcp_servers');
+      setClaudeNames(names); setClaudeName(names[0] || ''); setClaudeCwd('');
+    } catch (e) { setError(String(e)); }
+  };
+  const importSelected = async () => {
+    if (!claudeName || !await confirm(`Register and enable "${claudeName}" from your local Claude Desktop configuration? JCode may launch this trusted server in future sessions.`, { title: 'Approve MCP registration' })) return;
+    setPending(claudeName); setError(null);
+    try { await importClaudeServer(claudeName, claudeCwd.trim() || undefined); setSaved(true); setClaudeNames(null); }
+    catch (e) { setError(String(e)); }
+    finally { setPending(null); }
   };
 
   return (
@@ -53,6 +73,7 @@ export function MCPSettings() {
             <RefreshCw className="w-4 h-4" />
             {t('mcp.syncAll')}
           </button>
+          <button className="btn-secondary text-sm" onClick={() => void scanClaude()}>Import Claude Desktop</button>
           <button
             onClick={() => setShowAddModal(true)}
             className="btn-primary flex items-center gap-2 text-sm"
@@ -63,6 +84,17 @@ export function MCPSettings() {
         </div>
       </div>
 
+      {claudeNames && <div className="space-y-3 rounded-lg border border-border p-4">
+        <p className="text-sm">Select a trusted server to import directly into JCode. Credentials stay local.</p>
+        {claudeNames.length ? <>
+          <select className="w-full rounded border border-border p-2 bg-surface" value={claudeName} onChange={e => setClaudeName(e.target.value)}>
+            {claudeNames.map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+          <input className="w-full rounded border border-border p-2 bg-surface" value={claudeCwd} onChange={e => setClaudeCwd(e.target.value)} placeholder="Optional absolute working directory" />
+          <button className="btn-primary" disabled={!!pending} onClick={() => void importSelected()}>Import and enable</button>
+        </> : <p>No Claude Desktop MCP servers found.</p>}
+        <button className="btn-secondary ml-2" onClick={() => setClaudeNames(null)}>Cancel</button>
+      </div>}
       {error && <p role="alert" className="text-sm text-[var(--color-error)]">{error}</p>}
       {saved && <p role="status" className="text-sm text-[var(--color-text-secondary)]">Availability saved. Existing JCode sessions may retain their connections. Finish active work and restart the JCode daemon if needed; OAuth credentials are unchanged.</p>}
       {servers.length === 0 ? (
@@ -89,7 +121,17 @@ export function MCPSettings() {
               busy={pending !== null}
               onToggle={() => void changeAvailability(server.name)}
               onRemove={() => { if (window.confirm(`Remove ${server.name} from Orbito? Disable it instead to keep configuration.`)) removeServer(server.name) }}
-              onRefresh={() => refreshServer(server.name)}
+              onRefresh={() => void (async () => {
+                setPending(server.name); setError(null);
+                try {
+                  if (!server.nativeConfigured) {
+                    if (!await confirm(`Register "${server.name}" in JCode? This may allow JCode to launch the server.`)) return;
+                    await registerSavedServer(server.name);
+                  }
+                  await refreshServer(server.name);
+                } catch (e) { setError(String(e)); }
+                finally { setPending(null); }
+              })()}
             />
           ))}
         </div>
@@ -102,7 +144,7 @@ export function MCPSettings() {
 
 interface MCPServerCardProps {
   server: MCPServerConfig;
-  status?: { status: string; error?: string; tools: MCPTool[]; resources: MCPResource[] };
+  status?: { status: string; error?: string; testOutput?: string; tools: MCPTool[]; resources: MCPResource[] };
   expanded: boolean;
   busy: boolean;
   onToggleExpand: () => void;
@@ -129,9 +171,10 @@ function MCPServerCard({
     error: 'bg-[var(--color-error)]',
     disabled: 'bg-[var(--color-text-tertiary)]',
     configured: 'bg-[var(--color-text-secondary)]',
+    tested: 'bg-[var(--color-success)]',
   };
 
-  const currentStatus = server.disabled ? 'disabled' : status?.status || 'configured';
+  const currentStatus = server.disabled ? 'disabled' : !server.nativeConfigured && status?.status === 'disabled' ? 'configured' : status?.status || 'configured';
 
   return (
     <div className={`group transition-all duration-300 border ${
@@ -157,7 +200,7 @@ function MCPServerCard({
               <div className={`w-2 h-2 rounded-full ${statusColors[currentStatus]}`} />
             </div>
             <p className="text-xs text-[var(--color-text-secondary)] truncate mt-0.5 uppercase tracking-wider font-bold opacity-60">
-              {server.type} · {currentStatus === "configured" ? "Configured · JCode managed" : currentStatus}
+              {server.type} · {currentStatus === "configured" ? (server.nativeConfigured ? "Configured · JCode managed" : "Not registered in JCode") : currentStatus === "tested" ? "Test passed · disconnected" : currentStatus}
             </p>
           </div>
         </div>
@@ -193,8 +236,8 @@ function MCPServerCard({
               onRefresh();
             }}
             className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-accent)] hover:bg-[var(--color-accent-muted)] rounded-lg transition-all"
-            disabled={busy || !!server.disabled}
-            title="Refresh configuration/status"
+            disabled={busy || (!!server.disabled && !!server.nativeConfigured)}
+            title={server.nativeConfigured ? "Test native JCode connection and discover tools" : "Register this saved server in JCode"}
           >
             <RefreshCw className="w-4 h-4" />
           </button>
@@ -205,7 +248,8 @@ function MCPServerCard({
               onRemove();
             }}
             className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-error)] hover:bg-[var(--color-error-bg)] rounded-lg transition-all"
-            title={t('mcp.remove')}
+            disabled={server.nativeConfigured}
+            title={server.nativeConfigured ? "Disable native servers rather than deleting their configuration" : t('mcp.remove')}
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -234,6 +278,7 @@ function MCPServerCard({
                        <span className="text-[10px] font-bold uppercase tracking-widest text-[var(--color-text-tertiary)] opacity-50">{t('mcp.command')}</span>
                        <code className="text-xs font-mono text-[var(--color-text)] break-all">
                         {server.command} {server.args?.join(' ')}
+                        {server.cwd && <span className="block">Working directory: {server.cwd}</span>}
                        </code>
                     </div>
                   ) : (
@@ -245,6 +290,7 @@ function MCPServerCard({
                 </div>
               </div>
 
+              {status?.testOutput && <pre className="text-xs whitespace-pre-wrap break-all max-h-48 overflow-auto">{status.testOutput}</pre>}
               {status?.error && (
                 <div>
                   <label className="text-[10px] font-bold uppercase tracking-widest text-[var(--color-error)] mb-1.5 block">
@@ -332,13 +378,14 @@ function parseJSONConfig(data: unknown): MCPServerConfig[] {
           name,
           type: inferType(server),
           command: server.command as string | undefined,
+          cwd: server.cwd as string | undefined,
           args: server.args as string[] | undefined,
           url: server.url as string | undefined,
           headers: server.headers as Record<string, string> | undefined,
           env: server.env as Record<string, string> | undefined,
           auth: server.auth as MCPServerConfig['auth'],
           toolFilter: server.toolFilter as MCPServerConfig['toolFilter'],
-          disabled: false,
+          disabled: server.disabled === true || server.enabled === false,
         });
       }
     }
@@ -354,13 +401,14 @@ function parseJSONConfig(data: unknown): MCPServerConfig[] {
           name: (server.name as string) || 'unnamed',
           type: inferType(server),
           command: server.command as string | undefined,
+          cwd: server.cwd as string | undefined,
           args: server.args as string[] | undefined,
           url: server.url as string | undefined,
           env: server.env as Record<string, string> | undefined,
           headers: server.headers as Record<string, string> | undefined,
           auth: server.auth as MCPServerConfig['auth'],
           toolFilter: server.toolFilter as MCPServerConfig['toolFilter'],
-          disabled: false,
+          disabled: server.disabled === true || server.enabled === false,
         });
       }
     }
@@ -373,13 +421,14 @@ function parseJSONConfig(data: unknown): MCPServerConfig[] {
       name: obj.name as string,
       type: inferType(obj),
       command: obj.command as string | undefined,
+          cwd: obj.cwd as string | undefined,
       args: obj.args as string[] | undefined,
       url: obj.url as string | undefined,
       headers: obj.headers as Record<string, string> | undefined,
       env: obj.env as Record<string, string> | undefined,
       auth: obj.auth as MCPServerConfig['auth'],
       toolFilter: obj.toolFilter as MCPServerConfig['toolFilter'],
-      disabled: false,
+      disabled: obj.disabled === true || obj.enabled === false,
     });
   }
 
@@ -392,7 +441,9 @@ interface AddMCPServerModalProps {
 
 function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
   const { t } = useTranslation();
-  const { addServer } = useMCPStore();
+  const { registerNativeServers } = useMCPStore();
+  const [cwd, setCwd] = useState('');
+  const [busy, setBusy] = useState(false);
   const [name, setName] = useState('');
   const [type, setType] = useState<MCPTransportType>('stdio');
   const [command, setCommand] = useState('');
@@ -408,9 +459,10 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
   const [jsonText, setJsonText] = useState('');
   const [jsonError, setJsonError] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
+    setBusy(true); setJsonError(null);
+    try {
     if (inputMode === 'json') {
       try {
         const parsed = JSON.parse(jsonText);
@@ -419,9 +471,8 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
           setJsonError(t('mcp.jsonParseError'));
           return;
         }
-        for (const config of configs) {
-          addServer(config);
-        }
+        if (!await confirm(`Register ${configs.map(c => c.name).join(', ')} in JCode? Only continue for trusted MCP servers.`)) return;
+        await registerNativeServers(configs);
         onClose();
       } catch (err) {
         setJsonError(err instanceof Error ? err.message : t('mcp.invalidJson'));
@@ -433,7 +484,7 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
       name,
       type,
       ...(type === 'stdio'
-        ? { command, args: args.split(' ').filter(Boolean) }
+        ? { command, cwd: cwd.trim() || undefined, args: args.trim() ? args.split(/\r?\n/).filter(a => a.length > 0) : [] }
         : {
             url,
             ...(headers.trim() ? { headers: parseHeaders(headers) } : {}),
@@ -465,8 +516,11 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
           }),
     };
 
-    addServer(config);
+    if (!await confirm(`Register "${config.name}" in JCode? Only continue for trusted MCP servers.`)) return;
+    await registerNativeServers([config]);
     onClose();
+    } catch (err) { setJsonError(String(err)); }
+    finally { setBusy(false); }
   };
 
   const parseHeaders = (h: string): Record<string, string> => {
@@ -591,14 +645,15 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
                   </div>
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-tertiary)] ml-1">{t('mcp.arguments')}</label>
-                    <input
-                      type="text"
+                    <textarea
+                      rows={3}
                       value={args}
                       onChange={(e) => setArgs(e.target.value)}
                       className="w-full px-4 py-3 bg-[var(--color-surface-secondary)] border border-[var(--color-border)] rounded-xl focus:ring-2 focus:ring-[var(--color-accent)] outline-none text-sm font-mono"
-                      placeholder={t('mcp.argsPlaceholder')}
+                      placeholder="One argument per line, including paths with spaces"
                     />
                   </div>
+                  <input className="w-full rounded border border-border p-3 bg-surface" value={cwd} onChange={e => setCwd(e.target.value)} placeholder="Optional absolute working directory" />
                 </div>
               ) : (
                 <div className="space-y-4 animate-slide-up">
@@ -674,6 +729,7 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
             </div>
           )}
 
+          {jsonError && <p role="alert" className="text-sm text-red-500">{jsonError}</p>}
           <div className="flex justify-end gap-3 pt-4">
             <button
               type="button"
@@ -683,7 +739,7 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
               {t('mcp.cancel')}
             </button>
             <button
-              type="submit"
+              type="submit" disabled={busy}
               className="btn-primary px-8"
             >
               {t('mcp.connectServer')}

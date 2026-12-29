@@ -8,6 +8,8 @@ import { useTranslation } from 'react-i18next'
 import { useAppStore, useAgentStore, useWebSearchStore, usePetStore } from '../../stores'
 import { useSkillStore } from '../../stores/skillStore'
 import { useMCPStore } from '../../stores/mcpStore'
+import { parseMcpImport } from '../../utils/parseMcpImport'
+import { confirm } from '@tauri-apps/plugin-dialog'
 import { useFilePreviewStore } from '../../stores/filePreviewStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { invoke } from '@tauri-apps/api/core'
@@ -456,6 +458,26 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           return
         }
 
+        // Explicit MCP registration is a local, approved configuration action.
+        // It never executes a model-generated shell command or sends credentials to the model.
+        const mcpImport = !images?.length ? parseMcpImport(content) : null;
+        if (mcpImport) {
+          const messageId = 'mcp-import-' + crypto.randomUUID();
+          let answer = 'MCP registration cancelled. No settings changed.';
+          try {
+            const names = await invoke<string[]>('list_claude_mcp_servers');
+            const name = names.find(n => n === mcpImport.name) ?? names.find(n => n.toLowerCase() === mcpImport.name.toLowerCase());
+            if (!name) throw new Error(`Claude Desktop server "${mcpImport.name}" not found.`);
+            if (await confirm(`Import and enable "${name}" from Claude Desktop${mcpImport.cwd ? ' in ' + mcpImport.cwd : ''}? This allows JCode to launch that server. Existing MCP servers are preserved.`, { title: 'Approve MCP registration' })) {
+              await useMCPStore.getState().importClaudeServer(name, mcpImport.cwd);
+              answer = `Registered "${name}" in JCode. Use MCP Settings to test the connection and discover tools. Your next chat turn will use a fresh ACP session with restored chat history if necessary. No MCP tools have been called.`;
+            }
+          } catch (error) { answer = 'MCP registration could not be confirmed: ' + String(error); }
+          await complete({ info: { id: messageId, sessionID: sid, role: 'assistant', time: { created: Date.now() } },
+            parts: [{ id: messageId + '-text', type: 'text', sessionID: sid, messageID: messageId, text: answer }] });
+          return;
+        }
+
         // Version diagnostics are local CLI commands, not model prompts. Keep them
         // independent of project context, ACP initialization and swarm orchestration.
         if (!images?.length && /^(?:jcode\s+(?:version|--version|-v)|\/jcode\s+version)$/i.test(content.trim())) {
@@ -486,7 +508,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         let pid = useAppStore.getState().sessions.find(s => s.id === sid)?.piId ?? null
         // An edited turn is a new branch; never leave superseded turns in the
         // model's live runtime context. The saved branch remains until commit.
-        if (editId && pid) {
+        if (pid && (editId || JCode.isSessionMcpStale(pid))) {
           const previous = pid
           pid = null
           useAppStore.getState().setSessionPiId(sid, undefined)

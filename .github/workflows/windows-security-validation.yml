@@ -53,6 +53,9 @@ jobs:
       - name: Check native Rust application
         run: npm run native:check
 
+      - name: Run native MCP registration regressions
+        run: node scripts/with-native-build-env.mjs cargo test --manifest-path src-tauri/Cargo.toml --lib native_mcp_registration_tests
+
       - name: Build Windows installer once
         run: npm run tauri:build
 

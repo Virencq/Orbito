@@ -16,6 +16,7 @@ export interface MCPServerConfig {
   name: string;
   type: MCPTransportType;
   command?: string;      // for stdio
+  cwd?: string;           // optional absolute stdio working directory
   args?: string[];       // for stdio
   url?: string;          // for sse/http
   headers?: Record<string, string>;
@@ -42,8 +43,9 @@ export interface MCPResource {
 
 export interface MCPServerStatus {
   name: string;
-  status: 'connected' | 'connecting' | 'auth-required' | 'error' | 'disabled' | 'configured';
+  status: 'connected' | 'connecting' | 'auth-required' | 'error' | 'disabled' | 'configured' | 'tested';
   error?: string;
+  testOutput?: string;
   authorizationUrl?: string;
   transport?: 'streamable-http' | 'sse';
   tools: MCPTool[];

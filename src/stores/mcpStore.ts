@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { invoke } from '@tauri-apps/api/core';
 import type { MCPServerConfig, MCPServerStatus, MCPTool, MCPResource } from '../types/mcp';
-import { waitForServer } from '../utils/jcodeClient';
+import { markMcpConfigChanged } from '../utils/jcodeClient';
 import {
   redactMCPServersForPersistence,
   splitMCPServerSecrets,
@@ -63,6 +63,9 @@ interface MCPState {
 
   // Actions
   addServer: (config: MCPServerConfig) => void;
+  registerNativeServers: (configs: MCPServerConfig[]) => Promise<void>;
+  importClaudeServer: (name: string, cwd?: string) => Promise<void>;
+  registerSavedServer: (name: string) => Promise<void>;
   updateServer: (name: string, config: Partial<MCPServerConfig>) => void;
   removeServer: (name: string) => void;
   toggleServer: (name: string) => Promise<void>;
@@ -105,6 +108,34 @@ export const useMCPStore = create<MCPState>()(
       servers: DEFAULT_SERVERS,
       serverStatuses: {},
 
+      registerNativeServers: async (configs) => {
+        const entries: Record<string, unknown> = Object.create(null);
+        for (const cfg of configs) {
+          if (!cfg.name.trim() || Object.prototype.hasOwnProperty.call(entries, cfg.name)) throw new Error('Each MCP server needs a unique name.');
+          if (cfg.toolFilter || cfg.auth?.type === 'oauth' && (cfg.auth.clientId || cfg.auth.scopes?.length)) {
+            throw new Error('Native JCode does not support these custom tool filters or OAuth client overrides.');
+          }
+          const { name, nativeConfigured: _native, hasStoredSecrets: _secrets, auth: _auth, toolFilter: _filter, ...entry } = cfg;
+          entries[name] = entry;
+        }
+        await invoke('jcode_register_mcp_servers', { servers: entries });
+        markMcpConfigChanged();
+        await get().refreshAllServers(true);
+      },
+
+      importClaudeServer: async (name, cwd) => {
+        await invoke('jcode_import_claude_mcp', { name, cwd: cwd || null, enable: true });
+        markMcpConfigChanged();
+        await get().refreshAllServers(true);
+      },
+
+      registerSavedServer: async (name) => {
+        const cfg = get().servers.find(s => s.name === name);
+        if (!cfg || cfg.nativeConfigured) return;
+        const secrets = cfg.hasStoredSecrets ? await invoke<MCPSecretBundle>('mcp_secret_get', { name }) : {};
+        await get().registerNativeServers([{ ...cfg, env: secrets.env ?? cfg.env, headers: secrets.headers ?? cfg.headers }]);
+      },
+
       addServer: (config) => {
         const split = splitMCPServerSecrets(config);
         set((state) => {
@@ -144,6 +175,7 @@ export const useMCPStore = create<MCPState>()(
         // Disconnect from the correct backend without re-adding a status entry
         // after the config has been removed.
         const server = get().servers.find((item) => item.name === name);
+        if (server?.nativeConfigured) return; // Disable native entries without deleting credentials.
         if (server?.type === 'stdio' && !server.nativeConfigured) {
           invoke('mcp_disconnect', { name }).catch(() => {});
         }
@@ -165,6 +197,7 @@ export const useMCPStore = create<MCPState>()(
         const disabled = !server.disabled;
         if (server.nativeConfigured) {
           await invoke('jcode_set_mcp_disabled', { name, disabled });
+          markMcpConfigChanged();
         }
         set((state) => ({
           servers: state.servers.map((s) => s.name === name ? { ...s, disabled } : s),
@@ -285,18 +318,26 @@ export const useMCPStore = create<MCPState>()(
           return;
         }
 
-        if (server.type === 'sse' || server.type === 'http') {
-          get().setServerStatus(name, {
-            status: 'error',
-            error: 'HTTP/SSE MCP is not supported by the JCode ACP runtime. Use a stdio MCP server.',
-            tools: [],
-            resources: [],
-          });
+        if (server.nativeConfigured) {
+          get().setServerStatus(name, { status: 'connecting', error: undefined, testOutput: undefined, tools: [], resources: [] });
+          try {
+            const result = await invoke<{ success: boolean; output: string; tools?: string[] }>('jcode_test_mcp_server', { name });
+            const lines = result.output.split(/\r?\n/);
+            const toolHeader = lines.findIndex(line => /^Tools: \d+$/.test(line.trim()));
+            const count = toolHeader >= 0 ? Number(lines[toolHeader].trim().split(' ')[1]) : 0;
+            const names = result.tools ?? (toolHeader < 0 ? [] : lines.slice(toolHeader + 1, toolHeader + 1 + count)
+              .filter(line => /^\s{2}\S/.test(line)).map(line => line.trim()));
+            const tools = names.map(name => ({ name, description: '', inputSchema: {} }));
+            get().setServerStatus(name, { status: result.success ? 'tested' : 'error', testOutput: result.output,
+              error: result.success ? undefined : 'Native JCode MCP connection test failed.', tools, resources: [] });
+          } catch (error) {
+            get().setServerStatus(name, { status: 'error', error: String(error), tools: [], resources: [] });
+          }
           return;
         }
 
-        if (server.nativeConfigured) {
-          await get().refreshAllServers(true);
+        if (server.type !== 'stdio') {
+          get().setServerStatus(name, { status: 'error', error: 'Register this server in JCode before testing.', tools: [], resources: [] });
           return;
         }
 
@@ -325,45 +366,27 @@ export const useMCPStore = create<MCPState>()(
           if (diskConfig && typeof diskConfig === 'object') {
             const rawServers = (diskConfig as Record<string, unknown>).mcpServers;
             if (rawServers && typeof rawServers === 'object' && !Array.isArray(rawServers)) {
-              const currentNames = new Set(get().servers.map((server) => server.name));
+              const currentNames = new Set(Object.keys(rawServers));
+              set(state => ({ servers: state.servers.filter(s => !s.nativeConfigured || currentNames.has(s.name)) }));
               for (const [name, raw] of Object.entries(rawServers as Record<string, unknown>)) {
                 if (!raw || typeof raw !== 'object') continue;
                 const item = raw as Record<string, unknown>;
                 const disabled = item.disabled === true || item.enabled === false;
-                if (currentNames.has(name)) {
-                  get().updateServer(name, { disabled, nativeConfigured: true });
-                  continue;
-                }
-                const type = item.type === 'http' || item.type === 'sse' ? item.type : 'stdio';
-                const command = typeof item.command === 'string' ? item.command : undefined;
-                // JCode stdio entries need a command to be usable in Cowork.
+                const type = item.type === 'sse' ? 'sse' : item.type === 'http' || item.type === 'streamable-http' || typeof item.url === 'string' ? 'http' : 'stdio';
+                const command = typeof item.orbitoCommand === 'string' ? item.orbitoCommand : typeof item.command === 'string' ? item.command : undefined;
                 if (type === 'stdio' && !command) continue;
-                const cleanedEnv =
-                  item.env && typeof item.env === 'object' && !Array.isArray(item.env)
-                    ? Object.fromEntries(
-                        Object.entries(item.env as Record<string, unknown>).filter(
-                          (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0
-                        )
-                      )
-                    : undefined;
                 const config: MCPServerConfig = {
-                  name,
-                  type,
-                  ...(command ? { command } : {}),
-                  ...(Array.isArray(item.args) ? { args: item.args.filter((arg): arg is string => typeof arg === 'string') } : {}),
+                  name, type, command, disabled, nativeConfigured: true,
+                  ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}),
                   ...(typeof item.url === 'string' ? { url: item.url } : {}),
-                  ...(cleanedEnv && Object.keys(cleanedEnv).length > 0 ? { env: cleanedEnv } : {}),
-                  ...(item.headers && typeof item.headers === 'object' && !Array.isArray(item.headers) ? { headers: item.headers as Record<string, string> } : {}),
-                  disabled,
-                  nativeConfigured: true,
                 };
-                await get().installRemoteServer(config, false);
-                currentNames.add(name);
+                set(state => ({ servers: [...state.servers.filter(s => s.name !== name), config] }));
               }
             }
           }
         } catch (error) {
           console.warn('[mcp] Could not import JCode MCP config:', error);
+          if (force) throw error;
         }
 
         const { servers } = get();
@@ -407,7 +430,7 @@ export const useMCPStore = create<MCPState>()(
           if (server.type === 'stdio' && !statusMap[server.name]) {
             statusMap[server.name] = {
               name: server.name,
-              status: 'disabled',
+              status: 'configured',
               error: undefined,
               tools: [],
               resources: [],

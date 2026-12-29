@@ -236,6 +236,10 @@ pub fn run() {
             jcode_acp::jcode_sync_mcp_config,
             jcode_acp::jcode_read_mcp_config,
             jcode_acp::jcode_set_mcp_disabled,
+            jcode_acp::jcode_register_mcp_servers,
+            jcode_acp::jcode_import_claude_mcp,
+            jcode_acp::jcode_test_mcp_server,
+            claude_import::list_claude_mcp_servers,
             jcode_acp::jcode_get_disabled_skills,
             jcode_acp::jcode_set_skill_disabled,
             jcode_model_settings::jcode_model_catalog,
@@ -338,4 +342,35 @@ async fn mcp_get_status(state: tauri::State<'_, MCPManager>, name: String) -> Re
     tauri::async_runtime::spawn_blocking(move || manager.get_status(&name))
         .await
         .map_err(|e| format!("MCP status task failed: {e}"))?
+}
+
+
+// JCode's stdio transport does not currently accept a server-specific cwd.
+// This launch-only mode keeps JCode in charge of the MCP protocol and tools.
+pub fn mcp_stdio_launch(mut args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
+    use std::process::{Command, Stdio};
+    let Some(cwd) = args.next() else { return 2; };
+    let Some(executable) = args.next() else { return 2; };
+    if !std::path::Path::new(&cwd).is_absolute() || !std::path::Path::new(&cwd).is_dir() { return 2; }
+    let mut command = Command::new(executable);
+    command.current_dir(cwd).args(args).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        eprintln!("MCP launch failed: {error}");
+        1
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+        match command.spawn() {
+            Ok(mut child) => {
+                let _job = mcp_manager::attach_kill_on_close_job(&child);
+                child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
+            }
+            Err(error) => { eprintln!("MCP launch failed: {error}"); 1 }
+        }
+    }
 }

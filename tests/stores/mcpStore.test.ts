@@ -166,8 +166,8 @@ describe('mcpStore', () => {
 
     expect(invoke).toHaveBeenCalledWith('mcp_list_servers')
     expect(invoke).not.toHaveBeenCalledWith('mcp_connect', expect.anything())
-    expect(useMCPStore.getState().serverStatuses.s1?.status).toBe('disabled')
-    expect(useMCPStore.getState().serverStatuses.s2?.status).toBe('disabled')
+    expect(useMCPStore.getState().serverStatuses.s1?.status).toBe('configured')
+    expect(useMCPStore.getState().serverStatuses.s2?.status).toBe('configured')
   })
 
   it('refreshes a single enabled server', async () => {
@@ -210,5 +210,32 @@ describe('mcpStore', () => {
 
     expect(invoke).not.toHaveBeenCalledWith('mcp_connect', expect.anything())
     expect(useMCPStore.getState().serverStatuses.native?.status).toBe('configured')
+  })
+})
+
+describe('native MCP registration', () => {
+  it('registers the exact launch config before discovering the native disk state', async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_mcp_config') return { mcpServers: { sellbird: {command:'python', cwd:'E:\\sellbird'} } }
+      if (command === 'mcp_list_servers') return []
+      return undefined
+    })
+    await useMCPStore.getState().registerNativeServers([{ name: 'sellbird', type:'stdio', command:'python', args:['-P','-m','sellbird','mcp'], cwd:'E:\\sellbird', env:{KEY:'fixture'} }])
+    expect(invoke).toHaveBeenCalledWith('jcode_register_mcp_servers', { servers: { sellbird: { type:'stdio', command:'python', args:['-P','-m','sellbird','mcp'], cwd:'E:\\sellbird', env:{KEY:'fixture'} } } })
+    expect(useMCPStore.getState().servers[0]).toMatchObject({ name:'sellbird', nativeConfigured:true, cwd:'E:\\sellbird' })
+    expect(useMCPStore.getState().servers[0].env).toBeUndefined()
+  })
+  it('does not publish a server if native registration fails', async () => {
+    invoke.mockRejectedValueOnce(new Error('name conflict'))
+    await expect(useMCPStore.getState().registerNativeServers([{name:'existing',type:'stdio',command:'python'}])).rejects.toThrow('name conflict')
+    expect(useMCPStore.getState().servers).toEqual([])
+  })
+  it('uses native CLI test and discovers reported tool names without a second runtime', async () => {
+    useMCPStore.getState().addServer({name:'sellbird',type:'stdio',command:'python',nativeConfigured:true})
+    invoke.mockResolvedValueOnce({success:true,output:"Connected and disconnected cleanly.\nTools: 2\n  status\n  list_products"})
+    await useMCPStore.getState().refreshServer('sellbird')
+    expect(invoke).toHaveBeenCalledWith('jcode_test_mcp_server',{name:'sellbird'})
+    expect(useMCPStore.getState().serverStatuses.sellbird).toMatchObject({status:'tested',tools:[{name:'status'},{name:'list_products'}]})
+    expect(invoke).not.toHaveBeenCalledWith('mcp_connect', expect.anything())
   })
 })

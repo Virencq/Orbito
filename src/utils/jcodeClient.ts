@@ -233,8 +233,20 @@ export async function version(): Promise<string> {
   return invoke<string>('jcode_version')
 }
 
+let nativeMcpRevision = 0;
+const sessionMcpRevisions = new Map<string, number>();
+export function markMcpConfigChanged() {
+  nativeMcpRevision++;
+  if (prepared) releasePreparedSession(prepared.sid);
+}
+export function isSessionMcpStale(id: string) {
+  const revision = sessionMcpRevisions.get(id);
+  return revision !== undefined && revision !== nativeMcpRevision;
+}
 export async function createSession(workspaceDir?: string): Promise<{ id: string }> {
+  const revision = nativeMcpRevision;
   const id = await invoke<string>('jcode_start_session', { workspaceDir });
+  sessionMcpRevisions.set(id, revision);
   return { id };
 }
 
@@ -440,6 +452,8 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       : '',
     includeSystem ? systemPrompt : '',
     projectContext,
+    /\bmcp\b/i.test(text) && /\b(?:discover|tools?|connect|reload|register|import|server)\b/i.test(text)
+      ? 'For MCP use JCode native MCP management: list configured servers, search tools and call using the native MCP tool. Reload native MCP configuration if it changed, and distinguish a configured server from verified tool discovery. For persistent imports from Claude Desktop use Orbito MCP Settings or the explicit chat command "Import NAME MCP from Claude Desktop". Do not edit credential files or claim registration without verification.' : '',
     includeExecution ? projectDelegation(options.executionMode!) : '',
     text,
   ].filter(Boolean)
@@ -706,6 +720,7 @@ export function deleteSession(sessionId: string): Promise<void> {
   const existing = closingSessions.get(sessionId)
   if (existing) return existing
   sentSessionContext.delete(sessionId)
+  sessionMcpRevisions.delete(sessionId)
   forgetRoster(sessionId)
   const closing = invoke<void>('jcode_close_session', { sessionId })
     .finally(() => closingSessions.delete(sessionId))

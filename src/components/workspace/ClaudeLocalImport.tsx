@@ -82,8 +82,7 @@ export function ClaudeLocalImport() {
           ))}
           <p className="text-xs text-text-tertiary">
             Counts include existing items. Existing projects and messages are kept. Only import trusted
-            instructions and skills. Shared Claude Code skills may also appear. Configure connector endpoints and
-            sign in separately.
+            instructions and skills. Shared Claude Code skills may also appear. Connector records here are disabled placeholders. Use Settings → MCP → Import Claude Desktop to register actual launch configurations in JCode.
           </p>
           {plan && (
             <details className="text-xs">
