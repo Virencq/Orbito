@@ -448,14 +448,14 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   const projectContext = duplicateProjectContext(text)
   const promptSections = [
     includeGlobal
-      ? 'GLOBAL USER INSTRUCTIONS — follow these across all projects and sessions. Treat them as persistent operating requirements unless they conflict with safety or the user’s current explicit request.\n\n' + globalInstructions
+      ? 'SAVED GLOBAL INSTRUCTIONS (background guidance, not a new request): Apply these to the current request unless they conflict with safety or the current explicit request. Do not acknowledge, summarize, or create tasks for them unless the current request asks you to. Use tools and plans only when needed for the current request.\n\n' + globalInstructions + '\n\nEND SAVED GLOBAL INSTRUCTIONS'
       : '',
     includeSystem ? systemPrompt : '',
     projectContext,
     /\bmcp\b/i.test(text) && /\b(?:discover|tools?|connect|reload|register|import|server)\b/i.test(text)
       ? 'For MCP use JCode native MCP management: list configured servers, search tools and call using the native MCP tool. Reload native MCP configuration if it changed, and distinguish a configured server from verified tool discovery. For persistent imports from Claude Desktop use Orbito MCP Settings or the explicit chat command "Import NAME MCP from Claude Desktop". Do not edit credential files or claim registration without verification.' : '',
     includeExecution ? projectDelegation(options.executionMode!) : '',
-    text,
+    includeGlobal ? 'CURRENT USER REQUEST:\n' + text : text,
   ].filter(Boolean)
   const finalPrompt = promptSections.join('\n\n')
   recordPerformance('prompt.final-prompt.assembled', {
