@@ -1,3 +1,4 @@
+import { narrationGuard } from './narrationLoop'
 import { turnUsage, type TokenUsage } from './tokenUsage'
 import { readTarget } from './toolPath'
 import { isFailedSwarmAwaitUpdate } from './nativeAwait'
@@ -53,6 +54,7 @@ export function invalidateGlobalInstructionsCache() {
 }
 
 export interface JCodePromptResult {
+  cancellationRequested?: boolean;
   tokens?: TokenUsage;
   text: string;
   error?: string;
@@ -63,6 +65,7 @@ export interface JCodePromptResult {
 }
 
 export interface JCodePromptOptions {
+  guardNarration?: boolean;
   systemPrompt?: string;
   providerID?: string;
   providerAPI?: string;
@@ -523,6 +526,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   let dispatched = false
   let nativeRequestId: number | undefined
   let missingSwarmAwait = false
+  const narration = options.guardNarration ? narrationGuard() : undefined
   const spawnCalls = new Map<string, { spawn: boolean; status?: string; coordinator: boolean }>()
   const observedWorkers = new Set<string>()
   let anonymousCall = 0
@@ -546,7 +550,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   const interrupt = (error: string) => {
     if (settled) return
     if (dispatched) void stopSession(sessionId).catch(console.warn)
-    finish({ text: '', error })
+    finish({ text: '', error, ...(dispatched && { cancellationRequested: true }) })
   }
   const abort = () => interrupt('Cancelled')
   try {
@@ -581,7 +585,13 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
           return
         }
         if (params?.sessionId && params.sessionId !== sessionId) return
+        if (narration && (kind === 'agent_message_chunk' || kind === 'text_delta') &&
+            narration.feed(extractText(update))) {
+          interrupt('Repeated narration without tool activity. Cancellation requested. Work may be partial. Check background tasks before retrying.')
+          return
+        }
         if (kind === 'tool_call' || kind === 'tool_call_update') {
+          narration?.reset()
           const rawId = update.toolCallId ?? update.id
           if (rawId == null && kind === 'tool_call') anonymousCall++
           const id = rawId == null ? 'anonymous:' + anonymousCall : 'call:' + String(rawId)

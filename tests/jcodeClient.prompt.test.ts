@@ -690,3 +690,43 @@ it('uses only the matching prompt final usage and treats live context as a separ
   expect(onUsage.mock.calls).toEqual([[120], [80]])
   unsubscribe()
 })
+
+it('cancels a looping coordinator once, retaining partial output without replay', async () => {
+  vi.resetModules()
+  invokeMock.mockReset()
+  let emit: (event: any) => void = () => {}
+  listenMock.mockImplementation(async (_name, callback) => {
+    emit = event => callback({ payload: { sessionId: 'guard', event } })
+    return unlistenMock
+  })
+  const cycle = 'Let me check the dashboard log:Let me check the dashboard status:Let me check the dashboard port:'
+  invokeMock.mockImplementation(async command => {
+    if (command === 'jcode_read_global_instructions') return { content: '' }
+    if (command !== 'jcode_prompt') return
+    const send = (text: string) => emit({ method: 'session/update', params: {
+      sessionId: 'guard', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+    } })
+    send('Found two records. ')
+    for (let i = 0; i < 8; i++) {
+      send(cycle)
+      emit({ method: 'session/update', params: { sessionId: 'guard',
+        update: { sessionUpdate: 'tool_call', toolCallId: String(i), title: 'Read' } } })
+    }
+    expect(invokeMock).not.toHaveBeenCalledWith('jcode_cancel', expect.anything())
+    for (const ch of cycle.repeat(7)) send(ch)
+    emit({ id: 42, result: { stopReason: 'end_turn' } })
+    return 42
+  })
+  const client = await import('../src/utils/jcodeClient')
+  const onText = vi.fn()
+  const unsubscribe = await client.subscribeStream('guard', { onText })
+  const result = await client.prompt('guard', 'Find suppliers', { guardNarration: true })
+  expect(result.error).toContain('Repeated narration')
+  expect(result.cancellationRequested).toBe(true)
+  expect(onText).toHaveBeenCalledWith('jcode-text', 'Found two records. ')
+  await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_close_session', { sessionId: 'guard' }))
+  for (const name of ['jcode_prompt', 'jcode_cancel', 'jcode_close_session']) {
+    expect(invokeMock.mock.calls.filter(([command]) => command === name)).toHaveLength(1)
+  }
+  unsubscribe()
+})

@@ -668,6 +668,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         const promptOptions = {
           signal: turn.controller.signal,
           directInput,
+          guardNarration: true,
           systemPrompt: agentSystemPrompt,
           workspaceDir: workspaceDir ?? undefined,
           workspaceRoots: activeAgent?.workspaceRoots || [],
@@ -735,7 +736,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           // An edited turn must still roll back its uncommitted runtime.
           if ((!result.unfinishedWorkers && !result.sessionUsable) || editId) {
             useAppStore.getState().setSessionPiId(sid, undefined)
-            if (pid) void JCode.deleteSession(pid).catch(() => {})
+            if (pid && !result.cancellationRequested) void JCode.deleteSession(pid).catch(() => {})
           }
           setError(result.error)
           if (!editId && (result.tokens || useAppStore.getState().streamingMessage[sid]?.parts.length)) finishStreaming(sid, result.tokens)
