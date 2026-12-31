@@ -52,7 +52,7 @@ export function CodeWorkspace() {
 
   const openFolder = async () => {
     const selected = await openDialog({
-      directory: true,
+      directory: true, recursive: true,
       multiple: false,
       title: 'Add codebase folder',
     })

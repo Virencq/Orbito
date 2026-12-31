@@ -49,8 +49,23 @@ fn read_api_key(app: &tauri::AppHandle) -> Result<Option<String>, String> {
         .map(ToOwned::to_owned))
 }
 
+async fn limited_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    if response.content_length().is_some_and(|size| size > limit as u64) {
+        return Err(format!("Voice response exceeds {limit} bytes"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(format!("Voice response exceeds {limit} bytes"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
@@ -120,7 +135,8 @@ pub async fn voice_api_synthesize(
         .map_err(|e| format!("Voice TTS request failed: {e}"))?;
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
+        let bytes = limited_body(response, 8192).await.unwrap_or_default();
+        let body = String::from_utf8_lossy(&bytes);
         let snippet: String = body.chars().take(300).collect();
         return Err(format!("Voice TTS API returned HTTP {status}: {snippet}"));
     }
@@ -130,15 +146,9 @@ pub async fn voice_api_synthesize(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or("audio/mpeg").trim().to_string())
         .unwrap_or_else(|| "audio/mpeg".to_string());
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed to read Voice TTS audio: {e}"))?;
+    let bytes = limited_body(response, MAX_AUDIO_OUTPUT_BYTES).await?;
     if bytes.is_empty() {
         return Err("Voice TTS API returned empty audio.".to_string());
-    }
-    if bytes.len() > MAX_AUDIO_OUTPUT_BYTES {
-        return Err("Voice TTS audio response exceeded the 15 MiB limit.".to_string());
     }
     Ok(VoiceSynthesisResponse {
         audio_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -146,13 +156,17 @@ pub async fn voice_api_synthesize(
     })
 }
 
-fn push_text_field(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
+fn push_text_field(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) -> Result<(), String> {
+    if value.len() > 512 || value.chars().any(|ch| ch.is_control() || ch == '"') {
+        return Err(format!("Invalid voice {name} field"));
+    }
     body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
     body.extend_from_slice(
         format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
     );
     body.extend_from_slice(value.as_bytes());
     body.extend_from_slice(b"\r\n");
+    Ok(())
 }
 
 #[tauri::command]
@@ -170,6 +184,7 @@ pub async fn voice_api_transcribe(
     if model.is_empty() {
         return Err("Configure an STT model under Settings → Voice.".to_string());
     }
+    if audio_base64.len() > MAX_AUDIO_INPUT_BYTES.div_ceil(3) * 4 { return Err("Audio payload too large".into()); }
     let audio = base64::engine::general_purpose::STANDARD
         .decode(audio_base64.trim())
         .map_err(|_| "Recorded audio payload was invalid.".to_string())?;
@@ -201,9 +216,9 @@ pub async fn voice_api_transcribe(
 
     let boundary = format!("----OrbitoVoice{}", Uuid::new_v4().simple());
     let mut body = Vec::with_capacity(audio.len() + 512);
-    push_text_field(&mut body, &boundary, "model", model);
+    push_text_field(&mut body, &boundary, "model", model)?;
     if let Some(lang) = language.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        push_text_field(&mut body, &boundary, "language", lang);
+        push_text_field(&mut body, &boundary, "language", lang)?;
     }
     body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
     body.extend_from_slice(
@@ -235,13 +250,12 @@ pub async fn voice_api_transcribe(
         .map_err(|e| format!("Voice STT request failed: {e}"))?;
     let status = response.status();
     if !status.is_success() {
-        let err_body = response.text().await.unwrap_or_default();
+        let bytes = limited_body(response, 8192).await.unwrap_or_default();
+        let err_body = String::from_utf8_lossy(&bytes);
         let snippet: String = err_body.chars().take(300).collect();
         return Err(format!("Voice STT API returned HTTP {status}: {snippet}"));
     }
-    let payload: Value = response
-        .json()
-        .await
+    let payload: Value = serde_json::from_slice(&limited_body(response, 1024 * 1024).await?)
         .map_err(|e| format!("Invalid Voice STT response JSON: {e}"))?;
     let text = payload
         .get("text")
@@ -250,4 +264,15 @@ pub async fn voice_api_transcribe(
         .trim()
         .to_string();
     Ok(VoiceTranscriptionResponse { text })
+}
+
+#[test]
+fn multipart_rejects_invalid_fields_before_appending() {
+    let mut body = Vec::new();
+    for invalid in ["en\rUS", "en\nUS", "en\"US"] {
+        assert!(push_text_field(&mut body, "boundary", "language", invalid).is_err());
+        assert!(body.is_empty());
+    }
+    push_text_field(&mut body, "boundary", "model", "example/stt-v1").unwrap();
+    assert!(body.ends_with(b"example/stt-v1\r\n"));
 }

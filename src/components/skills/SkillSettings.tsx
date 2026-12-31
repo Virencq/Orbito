@@ -665,7 +665,7 @@ function SkillPathsView({ paths, addPath, removePath, onBack }: { paths: string[
         onClick={async () => {
           try {
             const selected = await open({
-              directory: true,
+              directory: true, recursive: true,
               multiple: false,
               title: t('skills.selectFolder'),
             });

@@ -123,7 +123,7 @@ export function Sidebar({
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
       try {
         const { open } = await import('@tauri-apps/plugin-dialog')
-        const selected = await open({ directory: true, multiple: false })
+        const selected = await open({ directory: true, recursive: true, multiple: false })
         if (!selected) return
         const dir = typeof selected === 'string' ? selected : (selected as { path?: string }).path || ''
         if (dir) applyWorkspaceDir(dir)

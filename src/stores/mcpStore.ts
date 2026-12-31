@@ -37,15 +37,6 @@ interface RemoteMCPResource {
   mimeType?: string;
 }
 
-async function loadServerSecrets(name: string): Promise<MCPSecretBundle> {
-  try {
-    return await invoke<MCPSecretBundle>('mcp_secret_get', { name });
-  } catch (error) {
-    console.warn(`[mcp] Unable to load protected credentials for "${name}":`, error);
-    return {};
-  }
-}
-
 async function saveServerSecrets(config: MCPServerConfig): Promise<MCPServerConfig> {
   const split = splitMCPServerSecrets(config);
   if (Object.keys(split.secrets).length > 0) {
@@ -115,7 +106,7 @@ export const useMCPStore = create<MCPState>()(
           if (cfg.toolFilter || cfg.auth?.type === 'oauth' && (cfg.auth.clientId || cfg.auth.scopes?.length)) {
             throw new Error('Native JCode does not support these custom tool filters or OAuth client overrides.');
           }
-          const { name, nativeConfigured: _native, hasStoredSecrets: _secrets, auth: _auth, toolFilter: _filter, ...entry } = cfg;
+          const { name, nativeConfigured: _native, savedLocally: _local, hasStoredSecrets: _secrets, auth: _auth, toolFilter: _filter, ...entry } = cfg;
           entries[name] = entry;
         }
         await invoke('jcode_register_mcp_servers', { servers: entries });
@@ -134,6 +125,9 @@ export const useMCPStore = create<MCPState>()(
         if (!cfg || cfg.nativeConfigured) return;
         const secrets = cfg.hasStoredSecrets ? await invoke<MCPSecretBundle>('mcp_secret_get', { name }) : {};
         await get().registerNativeServers([{ ...cfg, env: secrets.env ?? cfg.env, headers: secrets.headers ?? cfg.headers }]);
+        // Only an explicit, successful registration may promote the saved entry.
+        set(state => ({ servers: state.servers.map(s => s === cfg ? { ...s, nativeConfigured: true, savedLocally: true } : s) }));
+        get().setServerStatus(name, { status: 'configured', error: undefined, tools: [], resources: [] });
       },
 
       addServer: (config) => {
@@ -242,44 +236,10 @@ export const useMCPStore = create<MCPState>()(
           return;
         }
 
-        // stdio type: connect via Rust backend
-        try {
-          const command = server.type === 'stdio' ? (server.command || '') : '';
-          const args = server.type === 'stdio' ? (server.args || []) : [];
-          const secrets = server.hasStoredSecrets
-            ? await loadServerSecrets(name)
-            : {};
-          const resolvedEnv = { ...(secrets.env || {}), ...(server.env || {}) };
-
-          const result = await invoke<RustMCPServerStatus>('mcp_connect', {
-            name,
-            command,
-            args,
-            ...(Object.keys(resolvedEnv).length > 0 ? { env: resolvedEnv } : {}),
-          });
-
-          get().setServerStatus(name, mapRustStatus(result));
-
-          // If connected successfully, refresh tools in the background
-          if (result.status === 'connected') {
-            invoke<RustMCPTool[]>('mcp_refresh_tools', { name })
-              .then((tools) => {
-                get().setServerStatus(name, {
-                  tools: mapRustTools(tools || []),
-                });
-              })
-              .catch((err) => {
-                console.warn(`[mcp] Failed to refresh tools for '${name}':`, err);
-              });
-          }
-        } catch (error) {
-          get().setServerStatus(name, {
-            status: 'error',
-            error: error instanceof Error ? error.message : String(error),
-            tools: [],
-            resources: [],
-          });
-        }
+        get().setServerStatus(name, {
+          status: 'error', error: 'Register this saved server in JCode from MCP Settings before connecting.',
+          tools: [], resources: [],
+        });
       },
 
       disconnectServer: async (name) => {
@@ -359,6 +319,7 @@ export const useMCPStore = create<MCPState>()(
       refreshAllServers: async (force = false) => {
         if (!force && mcpStartupDiscovery) return mcpStartupDiscovery;
         const discovery = (async () => {
+        const conflicts = new Set<string>();
         // Import servers configured directly in JCode's ~/.jcode/mcp.json first.
         // Merge by name so existing Cowork entries and secrets are not overwritten.
         try {
@@ -367,7 +328,10 @@ export const useMCPStore = create<MCPState>()(
             const rawServers = (diskConfig as Record<string, unknown>).mcpServers;
             if (rawServers && typeof rawServers === 'object' && !Array.isArray(rawServers)) {
               const currentNames = new Set(Object.keys(rawServers));
-              set(state => ({ servers: state.servers.filter(s => !s.nativeConfigured || currentNames.has(s.name)) }));
+              set(state => ({ servers: state.servers.flatMap(s => {
+                if (!s.nativeConfigured || currentNames.has(s.name)) return [s];
+                return s.savedLocally ? [{ ...s, nativeConfigured: false }] : [];
+              }) }));
               for (const [name, raw] of Object.entries(rawServers as Record<string, unknown>)) {
                 if (!raw || typeof raw !== 'object') continue;
                 const item = raw as Record<string, unknown>;
@@ -380,7 +344,14 @@ export const useMCPStore = create<MCPState>()(
                   ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}),
                   ...(typeof item.url === 'string' ? { url: item.url } : {}),
                 };
-                set(state => ({ servers: [...state.servers.filter(s => s.name !== name), config] }));
+                const existing = get().servers.find(s => s.name === name);
+                if (existing && !existing.nativeConfigured) {
+                  conflicts.add(name);
+                  continue;
+                }
+                set(state => ({ servers: existing
+                  ? state.servers.map(s => s.name !== name ? s : s.savedLocally ? { ...s, disabled } : config)
+                  : [...state.servers, config] }));
               }
             }
           }
@@ -418,6 +389,11 @@ export const useMCPStore = create<MCPState>()(
               resources: [],
             };
           }
+        }
+
+        for (const name of conflicts) {
+          statusMap[name] = { name, status: 'error', tools: [], resources: [],
+            error: 'A JCode server has this name. The local configuration was preserved. Review both before registering.' };
         }
 
         // Publish the live snapshot without auto-starting configured stdio

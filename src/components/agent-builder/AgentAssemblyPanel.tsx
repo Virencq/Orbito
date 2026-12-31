@@ -277,7 +277,7 @@ export function AgentAssemblyPanel() {
                 onClick={async () => {
                   try {
                     const { open } = await import('@tauri-apps/plugin-dialog')
-                    const dir = await open({ directory: true, title: 'Select workspace path' })
+                    const dir = await open({ directory: true, recursive: true, title: 'Select workspace path' })
                     if (dir) addWorkspaceRoot(agent.id, dir, 'read')
                   } catch {
                     const p = prompt('Enter workspace path:')

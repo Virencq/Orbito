@@ -891,24 +891,6 @@ mod mcp_toggle_tests {
     }
 }
 
-#[tauri::command]
-pub fn jcode_sync_mcp_config(servers: Value) -> Result<Value, String> {
-    // Compatibility entry point for older frontends: merge only, never delete
-    // or replace an independent native server from a potentially stale UI snapshot.
-    let mut entries = serde_json::Map::new();
-    for server in servers.as_array().ok_or("Expected an array of MCP servers")? {
-        let mut entry = server.as_object().ok_or("Invalid MCP server")?.clone();
-        let name = entry.remove("name").and_then(|v| v.as_str().map(str::to_owned)).ok_or("Missing MCP name")?;
-        for key in ["nativeConfigured", "hasStoredSecrets", "auth", "toolFilter"] { entry.remove(key); }
-        if entries.insert(name, Value::Object(entry)).is_some() { return Err("Duplicate MCP server name".into()); }
-    }
-    let path = native_mcp_path()?;
-    if !entries.is_empty() { register_mcp_entries(&path, &entries)?; }
-    let config = if path.exists() { parse_mcp_json(&std::fs::read_to_string(&path).map_err(|e| e.to_string())?)? } else { json!({}) };
-    let count = config.get("mcpServers").or_else(|| config.get("servers")).and_then(Value::as_object).map_or(0, |s| s.len());
-    Ok(json!({"path":path.to_string_lossy(),"servers":count}))
-}
-
 // Explicit additions are merge-only. A same-name entry is never silently replaced,
 // including credentials or fields added by a newer JCode version.
 fn merge_mcp_entries(config: &mut Value, entries: &serde_json::Map<String, Value>) -> Result<(), String> {
@@ -1014,15 +996,31 @@ fn register_mcp_entries(path: &std::path::Path, entries: &serde_json::Map<String
     write_private_file(path, &serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?)
 }
 
-#[tauri::command]
-pub fn jcode_register_mcp_servers(servers: Value) -> Result<(), String> {
-    let entries = servers.as_object().ok_or("Expected a map of MCP servers")?;
-    if entries.is_empty() { return Err("No MCP servers selected".into()); }
-    register_mcp_entries(&native_mcp_path()?, entries)
+async fn approve_registration(app: AppHandle, entries: serde_json::Map<String, Value>) -> Result<(), String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    tauri::async_runtime::spawn_blocking(move || {
+        let summary = entries.iter().map(|(name, entry)| {
+            let command = entry["command"].as_str().unwrap_or("remote endpoint");
+            let cwd = entry["cwd"].as_str().unwrap_or("default");
+            format!("{name:?} — {command:?} (folder {cwd:?})")
+        }).collect::<Vec<_>>().join("\n");
+        if !app.dialog().message(format!("Register these servers in JCode? Their commands, arguments and environment may run on this computer. Only approve trusted configurations.\n{summary}"))
+            .title("Approve MCP registration").buttons(MessageDialogButtons::OkCancel).blocking_show() {
+            return Err("MCP registration cancelled".into());
+        }
+        register_mcp_entries(&native_mcp_path()?, &entries)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn jcode_import_claude_mcp(name: String, cwd: Option<String>, enable: bool) -> Result<(), String> {
+pub async fn jcode_register_mcp_servers(app: AppHandle, servers: Value) -> Result<(), String> {
+    let entries = servers.as_object().ok_or("Expected a map of MCP servers")?;
+    if entries.is_empty() { return Err("No MCP servers selected".into()); }
+    approve_registration(app, entries.clone()).await
+}
+
+#[tauri::command]
+pub async fn jcode_import_claude_mcp(app: AppHandle, name: String, cwd: Option<String>, enable: bool) -> Result<(), String> {
     let mut entry = crate::claude_import::read_desktop_mcp_server(&name)?;
     let obj = entry.as_object_mut().ok_or("Invalid Claude MCP server")?;
     if let Some(cwd) = cwd.filter(|s| !s.trim().is_empty()) {
@@ -1037,7 +1035,63 @@ pub fn jcode_import_claude_mcp(name: String, cwd: Option<String>, enable: bool) 
     }
     let mut entries = serde_json::Map::new();
     entries.insert(name, entry);
-    register_mcp_entries(&native_mcp_path()?, &entries)
+    approve_registration(app, entries).await
+}
+
+#[cfg(unix)]
+struct TestProcessGroup(libc::pid_t);
+
+#[cfg(unix)]
+impl Drop for TestProcessGroup {
+    fn drop(&mut self) {
+        // Only constructed for a child launched in its own process group.
+        if self.0 > 0 { unsafe { libc::killpg(self.0, libc::SIGKILL); } }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn test_group_stops_descendants_holding_output_pipes() {
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "sleep 5 & echo ready; wait"])
+        .process_group(0)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut buf = [0; 6];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut buf).unwrap();
+    let start = std::time::Instant::now();
+    drop(TestProcessGroup(child.id() as i32));
+    assert!(!child.wait_with_output().unwrap().status.success());
+    assert!(start.elapsed().as_secs() < 2);
+}
+
+fn redact_launch_args(mut output: String, args: &[Value]) -> String {
+    let mut secret_next = false;
+    for value in args.iter().filter_map(Value::as_str) {
+        let lower = value.to_ascii_lowercase();
+        let sensitive = ["token", "secret", "password", "key", "auth", "credential"]
+            .iter().any(|key| lower.contains(key));
+        let common = matches!(lower.as_str(), "node" | "main" | "json" | "test" | "http" | "https" | "python" | "stdio" | "server");
+        if secret_next || sensitive || (!common && value.len() >= 4) {
+            if let Some((_, secret)) = value.split_once('=') {
+                if sensitive && !secret.is_empty() { output = output.replace(secret, "[redacted]"); }
+            }
+            if !sensitive && !secret_next && value.chars().all(char::is_alphabetic) {
+                // Preserve unrelated words containing a positional argument.
+                output = output.split_inclusive(|c: char| !c.is_alphabetic()).map(|part| {
+                    if part.trim_end_matches(|c: char| !c.is_alphabetic()) == value {
+                        part.replacen(value, "[redacted argument]", 1)
+                    } else { part.to_owned() }
+                }).collect();
+            } else if !value.is_empty() {
+                output = output.replace(value, "[redacted argument]");
+            }
+        }
+        secret_next = sensitive && value.starts_with('-') && !value.contains('=');
+    }
+    output
 }
 
 #[tauri::command]
@@ -1054,9 +1108,13 @@ pub async fn jcode_test_mcp_server(name: String) -> Result<Value, String> {
         configure_no_console(&mut command);
         if let Some(home) = native_mcp_path()?.parent().and_then(|p| p.parent()) { command.current_dir(home); }
         command.args(["mcp", "test", &name]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(|e| format!("Cannot start JCode MCP test: {e}"))?;
         #[cfg(windows)]
         let _job = crate::mcp_manager::attach_kill_on_close_job(&child);
+        #[cfg(unix)]
+        let group = TestProcessGroup(child.id() as libc::pid_t);
         let stdout = child.stdout.take().ok_or("Missing CLI stdout")?;
         let stderr = child.stderr.take().ok_or("Missing CLI stderr")?;
         // Drain both pipes concurrently so a verbose server cannot block its test.
@@ -1068,13 +1126,21 @@ pub async fn jcode_test_mcp_server(name: String) -> Result<Value, String> {
         });
         let out = read_output(Box::new(stdout));
         let err = read_output(Box::new(stderr));
-        let status = match child.wait_timeout(Duration::from_secs(45)).map_err(|e| e.to_string())? {
-            Some(status) => status,
-            None => { let _ = child.kill(); let _ = child.wait(); return Err("JCode MCP test timed out after 45 seconds".into()); }
+        let status = match child.wait_timeout(Duration::from_secs(45)) {
+            Ok(Some(status)) => status,
+            failure => {
+                #[cfg(unix)]
+                drop(group);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failure.err().map(|e| e.to_string()).unwrap_or_else(|| "JCode MCP test timed out after 45 seconds".into()));
+            }
         };
         // Never expose raw credentials from the native config in UI diagnostics.
         #[cfg(windows)]
-        drop(_job); // Ensure any leftover descendants cannot keep output pipes open.
+        drop(_job);
+        #[cfg(unix)]
+        drop(group); // Ensure any leftover descendants cannot keep output pipes open.
         let stdout = out.join().unwrap_or_default();
         let lines: Vec<_> = stdout.lines().collect();
         let tools: Vec<_> = lines.iter().position(|line| line.starts_with("Tools: "))
@@ -1093,10 +1159,7 @@ pub async fn jcode_test_mcp_server(name: String) -> Result<Value, String> {
             }
         }
         if let Some(args) = entry["args"].as_array() {
-            // Avoid echoing sensitive arguments (the CLI may print failed commands).
-            for value in args.iter().filter_map(Value::as_str).filter(|v| v.len() >= 4) {
-                output = output.replace(value, "[redacted argument]");
-            }
+            output = redact_launch_args(output, args);
         }
         if let Some(url) = entry["url"].as_str().filter(|v| !v.is_empty()) {
             output = output.replace(url, "[redacted endpoint]");
@@ -1114,6 +1177,12 @@ pub async fn jcode_test_mcp_server(name: String) -> Result<Value, String> {
 #[cfg(test)]
 mod native_mcp_registration_tests {
     use super::*;
+    #[test]
+    fn diagnostic_arguments_preserve_common_words_and_hide_secrets() {
+        let args = json!(["node", "main", "json", "test", "http", "read", "--token=abc123", "--password", "xyz"]);
+        assert_eq!(redact_launch_args("reading testing main node json https abc123 xyz".into(),args.as_array().unwrap()),
+            "reading testing main node json https [redacted] [redacted argument]");
+    }
     #[test]
     fn merge_preserves_independent_servers_and_credentials() {
         let mut cfg = json!({"mcpServers":{"other":{"command":"node","env":{"TOKEN":"existing"}}},"extra":42});

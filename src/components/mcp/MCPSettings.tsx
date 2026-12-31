@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { confirm } from '@tauri-apps/plugin-dialog';
 import { useTranslation } from 'react-i18next';
 import {
   Server,
@@ -49,7 +48,7 @@ export function MCPSettings() {
     } catch (e) { setError(String(e)); }
   };
   const importSelected = async () => {
-    if (!claudeName || !await confirm(`Register and enable "${claudeName}" from your local Claude Desktop configuration? JCode may launch this trusted server in future sessions.`, { title: 'Approve MCP registration' })) return;
+    if (!claudeName) return;
     setPending(claudeName); setError(null);
     try { await importClaudeServer(claudeName, claudeCwd.trim() || undefined); setSaved(true); setClaudeNames(null); }
     catch (e) { setError(String(e)); }
@@ -125,7 +124,6 @@ export function MCPSettings() {
                 setPending(server.name); setError(null);
                 try {
                   if (!server.nativeConfigured) {
-                    if (!await confirm(`Register "${server.name}" in JCode? This may allow JCode to launch the server.`)) return;
                     await registerSavedServer(server.name);
                   }
                   await refreshServer(server.name);
@@ -471,7 +469,6 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
           setJsonError(t('mcp.jsonParseError'));
           return;
         }
-        if (!await confirm(`Register ${configs.map(c => c.name).join(', ')} in JCode? Only continue for trusted MCP servers.`)) return;
         await registerNativeServers(configs);
         onClose();
       } catch (err) {
@@ -516,7 +513,6 @@ function AddMCPServerModal({ onClose }: AddMCPServerModalProps) {
           }),
     };
 
-    if (!await confirm(`Register "${config.name}" in JCode? Only continue for trusted MCP servers.`)) return;
     await registerNativeServers([config]);
     onClose();
     } catch (err) { setJsonError(String(err)); }

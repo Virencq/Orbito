@@ -23,7 +23,12 @@ incremental = true
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["sqlite"] }
+tauri-plugin-fs = "2"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"

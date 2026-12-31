@@ -25,7 +25,7 @@ export function ProjectsPage({ onOpenProject, onNewChat }: { onOpenProject?: (pr
     }), [projects, query, sort, pinnedProjectIds])
 
   const createProject = async () => {
-    const selected = await open({ directory: true, multiple: false, title: 'Choose project folder' })
+    const selected = await open({ directory: true, recursive: true, multiple: false, title: 'Choose project folder' })
     if (typeof selected !== 'string') return
     const name = selected.split(/[\\/]/).filter(Boolean).pop() || 'Project'
     addProject({ name, path: selected })

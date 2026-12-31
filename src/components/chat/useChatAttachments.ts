@@ -57,7 +57,7 @@ export function useChatAttachments({ disabled, isStreaming }: UseChatAttachments
     if (!isTauriRuntime() || disabled || isStreaming) return
     try {
       const selected = await openFileDialog({
-        directory: true,
+        directory: true, recursive: true,
         multiple: false,
         title: 'Choose project folder',
       })

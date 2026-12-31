@@ -564,7 +564,11 @@ it.each([
   { status: 'failed', expectError: false },
   { status: 'denied', expectError: false },
   { status: 'pending', expectError: true },
-])('handles spawn status $status without closing a live session', async ({ status, expectError }) => {
+  { rawOutput: 'Error: refused', expectError: false },
+  { rawOutput: { output: 'Error: unavailable' }, expectError: false },
+  { content: [{ content: { text: 'Error: denied' } }], expectError: false },
+  { rawOutput: 'Result includes Error: example', expectError: true },
+])('handles spawn status $status without closing a live session', async ({ expectError, ...resultFields }) => {
   vi.resetModules()
   let callback!: (event: any) => void
   listenMock.mockReset().mockImplementation(async (_name: string, handler: (event: any) => void) => {
@@ -582,7 +586,7 @@ it.each([
     sessionId: 'root', event: { method: 'session/update', params: { sessionId, update: body } },
   } })
   update({ sessionUpdate: 'tool_call', toolCallId: 's1', title: 'Coordinating agents' })
-  update({ sessionUpdate: 'tool_call_update', toolCallId: 's1', rawInput: { action: 'SPAWN' }, status })
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 's1', rawInput: { action: 'SPAWN' }, ...resultFields })
   callback({ payload: { sessionId: 'root', event: { id: 42, result: { stopReason: 'end_turn' } } } })
   const result = await response
   expect(Boolean(result.error)).toBe(expectError)
@@ -590,7 +594,7 @@ it.each([
   expect(invokeMock).not.toHaveBeenCalledWith('jcode_close_session', expect.anything())
 })
 
-it('ignores worker identities from a different coordinator scope', async () => {
+it.each(['other', undefined, ''])('ignores worker identities outside the coordinator scope (%s)', async sessionId => {
   vi.resetModules()
   let callback!: (event: any) => void
   listenMock.mockReset().mockImplementation(async (_name: string, handler: (event: any) => void) => {
@@ -606,7 +610,7 @@ it('ignores worker identities from a different coordinator scope', async () => {
   const response = prompt('root', 'Work')
   await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('jcode_prompt', expect.anything()))
   callback({ payload: { sessionId: 'root', event: { method: 'session/update', params: {
-    sessionId: 'other', update: { sessionUpdate: 'subagent_update', sessionId: 'foreign-worker', state: { state: 'running' } },
+    sessionId, update: { sessionUpdate: 'subagent_update', sessionId: 'foreign-worker', state: { state: 'running' } },
   } } } })
   callback({ payload: { sessionId: 'root', event: { id: 42, result: { stopReason: 'end_turn' } } } })
   await expect(response).resolves.toEqual({ text: '' })
@@ -713,7 +717,11 @@ it('cancels a looping coordinator once, retaining partial output without replay'
         update: { sessionUpdate: 'tool_call', toolCallId: String(i), title: 'Read' } } })
     }
     expect(invokeMock).not.toHaveBeenCalledWith('jcode_cancel', expect.anything())
-    for (const ch of cycle.repeat(7)) send(ch)
+    for (const ch of cycle.repeat(7)) {
+      send(ch)
+      emit({ method: 'session/update', params: { sessionId: 'guard',
+        update: { sessionUpdate: 'tool_call_update', toolCallId: '7', status: 'in_progress' } } })
+    }
     emit({ id: 42, result: { stopReason: 'end_turn' } })
     return 42
   })

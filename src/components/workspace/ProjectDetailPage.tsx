@@ -206,7 +206,7 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
                 <textarea ref={promptRef} value={prompt} onChange={(e) => setPrompt(e.target.value)} onKeyDown={handlePromptKeyDown} rows={2} placeholder="What would you like to work on in this project? Type / for skills" className="block min-h-[76px] w-full resize-none bg-transparent px-5 pt-5 text-[14px] leading-6 text-[#f0eee9] outline-none placeholder:text-[#89877f]" />
                 <div className="flex h-12 items-center justify-between px-4 pb-1">
                   <div className="flex items-center gap-2 text-[#bdbab2]">
-                    <button type="button" onClick={async () => { const selected = await openDialog({ directory: true, multiple: false, title: 'Add project context folder' }); if (typeof selected === 'string') useAppStore.getState().setWorkspaceDir(selected) }} className="rounded-md p-1.5 hover:bg-[#30302c]" title="Add context folder"><Plus size={18}/></button>
+                    <button type="button" onClick={async () => { const selected = await openDialog({ directory: true, recursive: true, multiple: false, title: 'Add project context folder' }); if (typeof selected === 'string') useAppStore.getState().setWorkspaceDir(selected) }} className="rounded-md p-1.5 hover:bg-[#30302c]" title="Add context folder"><Plus size={18}/></button>
                     <button type="button" onClick={() => setEditingInstructions(true)} className="rounded-md p-1.5 hover:bg-[#30302c]" title="Project instructions"><Folder size={16}/></button>
                   </div>
                   <div className="flex items-center gap-3">
@@ -280,7 +280,7 @@ export function ProjectDetailPage({ project, onBack, onStartChat, onOpenSession,
         </div>
 
         <div className="border-b border-[#33332f] px-5 py-4">
-          <div className="flex items-center justify-between"><h2 className="text-[13px] font-semibold text-[#e9e7e2]">Context</h2><button onClick={async () => { const selected = await openDialog({ directory: true, multiple: false, title: 'Add project context folder' }); if (typeof selected === 'string') useAppStore.getState().setWorkspaceDir(selected) }} className="rounded-md p-1 text-[#b8b5ae] hover:bg-[#2d2d29]" title="Add context folder"><Plus size={15}/></button></div>
+          <div className="flex items-center justify-between"><h2 className="text-[13px] font-semibold text-[#e9e7e2]">Context</h2><button onClick={async () => { const selected = await openDialog({ directory: true, recursive: true, multiple: false, title: 'Add project context folder' }); if (typeof selected === 'string') useAppStore.getState().setWorkspaceDir(selected) }} className="rounded-md p-1 text-[#b8b5ae] hover:bg-[#2d2d29]" title="Add context folder"><Plus size={15}/></button></div>
           <div className="mt-3 flex items-center gap-2 text-[12px] text-[#c7c4bc]"><Folder size={14} className="shrink-0 text-[#96938b]"/><span className="truncate">{project.path || 'No context folder selected'}</span></div>
         </div>
 

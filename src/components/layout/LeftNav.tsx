@@ -152,7 +152,7 @@ export function LeftNav({ width, onWidth, page, onPage, onNew, onSettings, codeM
   }
 
   const createCodeProject = async () => {
-    const selected = await openDialog({ directory: true, multiple: false, title: 'Add codebase folder' })
+    const selected = await openDialog({ directory: true, recursive: true, multiple: false, title: 'Add codebase folder' })
     if (typeof selected !== 'string') return
     const existingProject = codeProjects.find((project) => projectPathsEqual(project.path, selected))
     if (existingProject) {

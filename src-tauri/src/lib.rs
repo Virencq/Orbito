@@ -1,3 +1,4 @@
+mod database;
 mod checkpoint;
 mod operations;
 mod claude_import;
@@ -214,6 +215,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| { show_main_window(app); }))
@@ -233,7 +235,6 @@ pub fn run() {
             jcode_acp::jcode_runtime_info,
             jcode_acp::jcode_update_runtime_settings,
             jcode_acp::jcode_doctor,
-            jcode_acp::jcode_sync_mcp_config,
             jcode_acp::jcode_read_mcp_config,
             jcode_acp::jcode_set_mcp_disabled,
             jcode_acp::jcode_register_mcp_servers,
@@ -267,7 +268,7 @@ pub fn run() {
             claude_import::scan_claude_3p,
             claude_import::copy_claude_skill,
             skill_installer::extract_skill_zip,
-            mcp_connect,
+            database::app_query,
             mcp_disconnect,
             mcp_refresh_tools,
             mcp_list_servers,
@@ -302,14 +303,6 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Tauri application");
-}
-
-#[tauri::command]
-async fn mcp_connect(state: tauri::State<'_, MCPManager>, name: String, command: String, args: Vec<String>, env: std::collections::HashMap<String, String>) -> Result<mcp_manager::MCPServerStatus, String> {
-    let manager = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.connect(&name, &command, &args, &env))
-        .await
-        .map_err(|e| format!("MCP connect task failed: {e}"))?
 }
 
 #[tauri::command]

@@ -73,48 +73,16 @@ describe('mcpStore', () => {
     expect(invoke).toHaveBeenCalledWith('mcp_disconnect', { name: 'my-server' })
   })
 
-  it('connects a server via Tauri and updates status', async () => {
-    invoke.mockResolvedValueOnce({
-      name: 'my-server',
-      status: 'connected',
-      error: null,
-      tools: [],
-    })
-
-    useMCPStore.getState().addServer({
-      name: 'my-server',
-      type: 'stdio',
-      command: 'node',
-      args: ['server.mjs'],
-    })
-
-    await useMCPStore.getState().connectServer('my-server')
-
-    expect(invoke).toHaveBeenCalledWith('mcp_connect', {
-      name: 'my-server',
-      command: 'node',
-      args: ['server.mjs'],
-    })
-
-    const status = useMCPStore.getState().serverStatuses['my-server']
-    expect(status?.status).toBe('connected')
-  })
-
-  it('tracks status changes when connecting fails', async () => {
-    invoke.mockRejectedValueOnce(new Error('Connection refused'))
-
-    useMCPStore.getState().addServer({
-      name: 'faulty',
-      type: 'stdio',
-      command: 'bad-command',
-      args: [],
-    })
-
-    await useMCPStore.getState().connectServer('faulty')
-
-    const status = useMCPStore.getState().serverStatuses['faulty']
-    expect(status?.status).toBe('error')
-    expect(status?.error).toBe('Connection refused')
+  it('keeps a colliding local entry and never launches a WebView command', async () => {
+    const local = { name: 'local', type: 'stdio' as const, command: 'node', args: ['my.js'], hasStoredSecrets: true }
+    useMCPStore.setState({ servers: [local] })
+    invoke.mockResolvedValueOnce({ mcpServers: { local: { command: 'different' } } }).mockResolvedValueOnce([])
+    await useMCPStore.getState().refreshAllServers(true)
+    expect(useMCPStore.getState().servers).toEqual([local])
+    expect(useMCPStore.getState().serverStatuses.local.error).toContain('preserved')
+    await useMCPStore.getState().connectServer('local')
+    expect(invoke).not.toHaveBeenCalledWith('mcp_connect', expect.anything())
+    expect(useMCPStore.getState().serverStatuses.local.status).toBe('error')
   })
 
   it('toggles a server from disabled to enabled without spawning a process', async () => {

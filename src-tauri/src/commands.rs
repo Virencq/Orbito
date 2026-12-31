@@ -35,10 +35,55 @@ pub struct RemoteSkillEntry {
     pub install_mode: String,
 }
 
+// Dialog selections are granted by the native fs plugin. Restored projects
+// and dropped files require a native decision, never a WebView-supplied root.
+fn scoped_path(app: &tauri::AppHandle, path: &str, write: bool) -> Result<std::path::PathBuf, String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    use tauri_plugin_fs::FsExt;
+    static PROMPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let requested = std::path::Path::new(path);
+    if !requested.is_absolute() || path.chars().any(char::is_control) {
+        return Err("An absolute local path is required".into());
+    }
+    let target = if write {
+        let name = requested.file_name().ok_or("Missing filename")?;
+        let parent = requested.parent().ok_or("Missing parent")?.canonicalize().map_err(|e| e.to_string())?;
+        parent.join(name)
+    } else {
+        requested.canonicalize().map_err(|e| e.to_string())?
+    };
+    let scope = app.fs_scope();
+    // A file picked for reading must not implicitly grant write permission.
+    let permitted = || scope.is_allowed(&target)
+        && (!write || target.parent().is_some_and(|parent| scope.is_allowed(parent)));
+    if permitted() { return Ok(target); }
+    let _lock = PROMPT.lock().map_err(|e| e.to_string())?;
+    if permitted() { return Ok(target); }
+    let directory = !write && target.is_dir();
+    let action = if directory { "read this folder and its contents and edit project instruction files in it" }
+        else if write { "write this instruction file once" } else { "read this file" };
+    if !app.dialog().message(format!("Allow Orbito to {action}?\n{target:?}"))
+        .title("Project file access").buttons(MessageDialogButtons::OkCancel).blocking_show() {
+        return Err("File access declined".into());
+    }
+    if write { return Ok(target); }
+    if directory { scope.allow_directory(&target, true) } else { scope.allow_file(&target) }
+        .map_err(|e| e.to_string())?;
+    if !scope.is_allowed(&target) { return Err("File outside allowed scope".into()); }
+    Ok(target)
+}
+
 /// List directory contents, directories first, then alphabetically
 #[tauri::command]
-pub fn list_directory(path: String) -> Result<Vec<FileEntry>, String> {
-    let entries = std::fs::read_dir(&path).map_err(|e| format!("Failed to read directory: {e}"))?;
+pub async fn list_directory(app: tauri::AppHandle, path: String) -> Result<Vec<FileEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = scoped_path(&app, &path, false)?;
+        list_entries(&root, &path)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn list_entries(root: &std::path::Path, display: &str) -> Result<Vec<FileEntry>, String> {
+    let entries = std::fs::read_dir(root).map_err(|e| format!("Failed to read directory: {e}"))?;
 
     let mut files: Vec<FileEntry> = Vec::new();
 
@@ -55,7 +100,7 @@ pub fn list_directory(path: String) -> Result<Vec<FileEntry>, String> {
 
         files.push(FileEntry {
             name: file_name,
-            path: entry.path().to_string_lossy().to_string(),
+            path: std::path::Path::new(display).join(entry.file_name()).to_string_lossy().to_string(),
             is_dir: metadata.is_dir(),
             size: if metadata.is_file() {
                 Some(metadata.len())
@@ -79,10 +124,12 @@ pub fn list_directory(path: String) -> Result<Vec<FileEntry>, String> {
 
 /// Read a text file and return its contents, capped at 5 MiB.
 #[tauri::command]
-pub async fn read_text_file(path: String) -> Result<String, String> {
+pub async fn read_text_file(app: tauri::AppHandle, path: String) -> Result<String, String> {
     const MAX_TEXT_BYTES: usize = 5 * 1024 * 1024;
 
     tauri::async_runtime::spawn_blocking(move || {
+        let path = scoped_path(&app, &path, false)?;
+        if !path.is_file() { return Err("Expected regular file".into()); }
         let file = std::fs::File::open(&path).map_err(|e| format!("Failed to read file: {e}"))?;
         let mut bytes = Vec::with_capacity(MAX_TEXT_BYTES.min(64 * 1024));
         file.take((MAX_TEXT_BYTES + 1) as u64)
@@ -99,7 +146,11 @@ pub async fn read_text_file(path: String) -> Result<String, String> {
 
 /// Write a UTF-8 text file. Used for project instruction files edited in Orbito.
 #[tauri::command]
-pub fn write_text_file(path: String, content: String) -> Result<(), String> {
+pub async fn write_text_file(app: tauri::AppHandle, path: String, content: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || write_instruction(&app, path, content)).await.map_err(|e| e.to_string())?
+}
+
+fn write_instruction(app: &tauri::AppHandle, path: String, content: String) -> Result<(), String> {
     if content.len() > 1_000_000 {
         return Err("Text files must be 1 MB or smaller".to_string());
     }
@@ -108,6 +159,7 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     if !matches!(file_name.to_ascii_lowercase().as_str(), "agents.md" | "claude.md" | "jcode.md") {
         return Err("Only AGENTS.md, CLAUDE.md, or JCODE.md instruction files may be written by this command".to_string());
     }
+    let file_path = &scoped_path(app, &path, true)?;
     let Some(parent) = file_path.parent() else {
         return Err("Parent directory does not exist".to_string());
     };
@@ -142,11 +194,13 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
 
 /// Read a binary file as base64, capped at a 25 MiB encoded response.
 #[tauri::command]
-pub async fn read_file_base64(path: String) -> Result<String, String> {
+pub async fn read_file_base64(app: tauri::AppHandle, path: String) -> Result<String, String> {
     const MAX_BASE64_OUTPUT_BYTES: usize = 25 * 1024 * 1024;
     const MAX_INPUT_BYTES: usize = MAX_BASE64_OUTPUT_BYTES * 3 / 4;
 
     tauri::async_runtime::spawn_blocking(move || {
+        let path = scoped_path(&app, &path, false)?;
+        if !path.is_file() { return Err("Expected regular file".into()); }
         let file = std::fs::File::open(&path).map_err(|e| format!("Failed to read file: {e}"))?;
         let mut bytes = Vec::with_capacity(MAX_INPUT_BYTES.min(64 * 1024));
         file.take((MAX_INPUT_BYTES + 1) as u64)
@@ -260,7 +314,7 @@ fn walk_skill_files(dir: &std::path::Path, entries: &mut Vec<SkillFileEntry>, vi
 
 /// Scan directories recursively for SKILL.md files and parse them
 #[tauri::command]
-pub async fn scan_skill_files(paths: Vec<String>) -> Result<Vec<SkillFileEntry>, String> {
+pub async fn scan_skill_files(app: tauri::AppHandle, paths: Vec<String>) -> Result<Vec<SkillFileEntry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let home = std::env::var("USERPROFILE")
             .or_else(|_| std::env::var("HOME"))
@@ -297,6 +351,7 @@ pub async fn scan_skill_files(paths: Vec<String>) -> Result<Vec<SkillFileEntry>,
             }
 
             let mut visited = std::collections::HashSet::new();
+            let resolved = scoped_path(&app, &resolved.to_string_lossy(), false)?;
             walk_skill_files(&resolved, &mut results, &mut visited, 0);
         }
         Ok(results)

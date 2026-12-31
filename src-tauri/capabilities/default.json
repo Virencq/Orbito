@@ -19,10 +19,6 @@
     "core:window:allow-start-dragging",
     "core:window:allow-show",
     "core:window:allow-hide",
-    "core:window:allow-set-focus",
-    "core:webview:allow-create-webview-window",
-    "sql:allow-execute",
-    "sql:allow-select",
-    "sql:allow-load"
+    "core:window:allow-set-focus"
   ]
 }

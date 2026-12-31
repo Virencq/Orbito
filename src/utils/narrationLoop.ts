@@ -3,24 +3,45 @@
 export function narrationGuard() {
   const recent: string[] = []
   let fragment = ''
-  let fenced = false
-  let ticks = 0
+  let marker = ''
+  let width = 0
+  let indent = 0
+  let run = ''
+  let size = 0
+  let prefix = true
+  let trailingSpaceOnly = true
+  let validOpener = true
 
   function reset() {
     recent.length = 0
     fragment = ''
-    ticks = 0
   }
 
   function feed(delta: string) {
     for (const ch of delta) {
-      ticks = ch === '`' ? ticks + 1 : 0
-      if (ticks === 3) {
-        fenced = !fenced
-        reset()
-        continue
+      if (ch === '\n') {
+        if (!marker && size >= 3 && validOpener) {
+          marker = run
+          width = size
+          reset()
+        } else if (marker && run === marker && size >= width && trailingSpaceOnly) {
+          marker = ''
+          reset()
+        }
+        indent = size = 0
+        run = ''
+        prefix = trailingSpaceOnly = validOpener = true
+      } else if (prefix && !size && ch === ' ' && indent < 3) {
+        indent++
+      } else if (prefix && (ch === '`' || ch === '~') && (!run || run === ch)) {
+        run = ch
+        size++
+      } else {
+        if (run === '`' && ch === run) validOpener = false
+        prefix = false
+        if (!/\s/.test(ch)) trailingSpaceOnly = false
       }
-      if (fenced) continue
+      if (marker || size >= 3) continue
       if (!/[.!?:\n]/.test(ch)) {
         if (fragment.length <= 160) fragment += ch
         continue

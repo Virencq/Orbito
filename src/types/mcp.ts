@@ -26,6 +26,7 @@ export interface MCPServerConfig {
   hasStoredSecrets?: boolean;
   disabled?: boolean;
   nativeConfigured?: boolean;
+  savedLocally?: boolean;
 }
 
 export interface MCPTool {

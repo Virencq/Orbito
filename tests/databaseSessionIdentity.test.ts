@@ -2,17 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const execute = vi.fn()
 const select = vi.fn()
-const load = vi.fn(async () => ({ execute, select }))
-
-vi.mock('@tauri-apps/plugin-sql', () => ({
-  default: { load },
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (name: string, args: { select: boolean; query: string; values: unknown[] }) => {
+    expect(name).toBe('app_query')
+    const run = args.select ? select : execute
+    return args.values.length ? run(args.query, args.values) : run(args.query)
+  },
 }))
 
 describe('database session identity', () => {
   beforeEach(() => {
     execute.mockReset()
     select.mockReset()
-    load.mockClear()
   })
 
   it('migrates existing session tables with a durable pi_id column', async () => {

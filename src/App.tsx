@@ -272,7 +272,7 @@ function RightPanel({ width, onWidth, onClose, onAddScheduled, codeMode }: {
           </div>
           <button
             onClick={async () => {
-              const selected = await openDialog({ directory: true, multiple: false, title: 'Add project context folder' })
+              const selected = await openDialog({ directory: true, recursive: true, multiple: false, title: 'Add project context folder' })
               if (typeof selected === 'string') {
                 if (codeMode) useAppStore.getState().setCodeWorkspaceDir(selected)
                 else useAppStore.getState().setWorkspaceDir(selected)

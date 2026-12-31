@@ -280,10 +280,6 @@ export async function takeProjectSession(sid: string, path?: string) {
   return createSession(path)
 }
 
-export async function syncMcpConfig(servers: unknown[]) {
-  return invoke<{ path: string; servers: number }>('jcode_sync_mcp_config', { servers })
-}
-
 export interface JCodeRuntimeInfo {
   installed: boolean
   path?: string
@@ -494,7 +490,7 @@ function ensureCompletionRouter(): Promise<() => void> {
       const update = rpc?.method === 'session/update' ? rpc.params?.update ?? rpc.params : undefined
       const kind = update?.sessionUpdate || update?.type
       if (kind === 'subagent_update' && (
-        (rpc.params?.update && rpc.params.sessionId && rpc.params.sessionId !== root) ||
+        (rpc.params?.update && rpc.params.sessionId !== root) ||
         typeof update.sessionId !== 'string' || !update.sessionId.trim() || update.sessionId === root
       )) return
       if (!closingSessions.has(root)) {
@@ -527,6 +523,8 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   let nativeRequestId: number | undefined
   let missingSwarmAwait = false
   const narration = options.guardNarration ? narrationGuard() : undefined
+  const startedTools = new Set<string>()
+  const failedStatuses = new Set(['failed', 'denied', 'rejected', 'cancelled', 'canceled', 'error'])
   const spawnCalls = new Map<string, { spawn: boolean; status?: string; coordinator: boolean }>()
   const observedWorkers = new Set<string>()
   let anonymousCall = 0
@@ -577,8 +575,9 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
         const params = rpc.params
         const update = params?.update ?? params
         const kind = update?.sessionUpdate || update?.type
-        // The router scopes nested worker updates. Flat ones carry the worker ID.
+        // Flat worker updates use sessionId for the worker, nested ones carry a parent.
         if (kind === 'subagent_update') {
+          if (params?.update && params.sessionId !== sessionId) return
           if (!priorWorkers.has(update.sessionId) || update.state?.state === 'running') {
             observedWorkers.add(update.sessionId)
           }
@@ -591,10 +590,13 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
           return
         }
         if (kind === 'tool_call' || kind === 'tool_call_update') {
-          narration?.reset()
           const rawId = update.toolCallId ?? update.id
           if (rawId == null && kind === 'tool_call') anonymousCall++
           const id = rawId == null ? 'anonymous:' + anonymousCall : 'call:' + String(rawId)
+          if (narration && kind === 'tool_call' && !startedTools.has(id)) {
+            startedTools.add(id)
+            narration.reset()
+          }
           const previous = spawnCalls.get(id)
           const names = [update.toolName, update.name, update.title].map(value => String(value ?? '').trim().toLowerCase())
           const args = update.rawInput ?? update.arguments ?? update.args
@@ -602,8 +604,16 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
           const namedSpawn = names.some(name => /(?:^|[._ -])(?:spawn_agent|delegate_\w+)(?:$|[._ -])/.test(name))
           const coordinator = names.some(name => name === 'swarm' || name.endsWith('__swarm') || name === 'coordinating agents') || Boolean(previous?.coordinator)
           const spawn = namedSpawn || (coordinator && action === 'spawn') || Boolean(previous?.spawn)
-          if (spawn || coordinator) spawnCalls.set(id, { spawn, coordinator, status: update.error || update.rawOutput?.error || update.rawOutput?.isError
-            ? 'failed' : typeof update.status === 'string' ? update.status.trim().toLowerCase() : previous?.status })
+          if (spawn || coordinator) {
+            const raw = update.rawOutput
+            const errorText = (v: unknown) => typeof v === 'string' && /^\s*(?:error|failed)\s*:/i.test(v)
+            const failed = failedStatuses.has(previous?.status ?? '') || update.error || update.isError ||
+              raw?.error || raw?.isError || raw?.success === false || errorText(raw) || errorText(raw?.output) || errorText(raw?.text) || errorText(update.content) ||
+              [update.content, raw?.content].some(parts => Array.isArray(parts) &&
+                parts.some(part => errorText(part?.content?.text ?? part?.text ?? part)))
+            const status = typeof update.status === 'string' ? update.status.trim().toLowerCase() : previous?.status
+            spawnCalls.set(id, { spawn, coordinator, status: failed ? 'failed' : status })
+          }
         }
         // Only coordinator tool failures affect the current coordinator turn.
         // Child updates and unrelated RPC results cannot set this flag.
@@ -632,7 +642,7 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
           ? 'JCode could not find a swarm await reference. Do not retry that ID. Check native worker messages for the actual reports; idle status does not confirm a deliverable.'
           : ''
         const expectedWorkers = [...spawnCalls.values()].filter(
-          call => call.spawn && !['failed', 'denied', 'rejected', 'cancelled', 'canceled', 'error'].includes(call.status ?? ''),
+          call => call.spawn && !failedStatuses.has(call.status ?? ''),
         ).length
         const truncated = roster?.workers.some(worker => {
           const args = worker.args as { workerId: string; stopReason?: string }

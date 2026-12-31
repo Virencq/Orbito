@@ -9,6 +9,7 @@
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
+  "plugins": { "sql": { "preload": ["sqlite:snotra.db"] } },
   "app": {
     "windows": [
       {

@@ -1,5 +1,14 @@
-import Database from '@tauri-apps/plugin-sql'
+import { invoke } from '@tauri-apps/api/core'
 import type { KiloMessage, MessagePart } from '../types'
+
+class Database {
+  select<T>(query: string, values: unknown[] = []) {
+    return invoke<T>('app_query', { query, values, select: true })
+  }
+  execute(query: string, values: unknown[] = []) {
+    return invoke<{ rowsAffected: number }>('app_query', { query, values, select: false })
+  }
+}
 
 let db: Database | null = null
 let dbInitPromise: Promise<Database> | null = null
@@ -45,7 +54,7 @@ export async function initDatabase(): Promise<Database> {
   if (dbInitPromise) return dbInitPromise
 
   dbInitPromise = (async () => {
-    const connection = await Database.load('sqlite:snotra.db')
+    const connection = new Database()
     await connection.execute(SCHEMA)
     const sessionColumns = await connection.select<{ name: string }[]>('PRAGMA table_info(sessions)')
     if (!sessionColumns.some((column) => column.name === 'pi_id')) {
