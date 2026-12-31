@@ -179,7 +179,7 @@ impl Scan {
 
     fn session(&mut self, p: &Path, v: &Value) {
         let id = name(p).trim_end_matches(".json");
-        let parent = p.parent().unwrap();
+        let Some(parent) = p.parent() else { return; };
         let full = parent.join(id);
         let short = id
             .strip_prefix("local_")
@@ -440,7 +440,8 @@ fn copy_tree(src: &Path, dst: &Path, remaining: &mut u64, depth: usize) -> Resul
         {
             continue;
         }
-        let target = dst.join(p.file_name().unwrap());
+        let Some(file_name) = p.file_name() else { continue; };
+        let target = dst.join(file_name);
         if p.is_dir() {
             fs::create_dir(&target).map_err(|e| e.to_string())?;
             copy_tree(&p, &target, remaining, depth + 1)?;

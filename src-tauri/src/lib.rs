@@ -15,7 +15,6 @@ mod skills_cli;
 mod voice_api;
 
 use crate::jcode_acp::JCodeState;
-use crate::mcp_manager::MCPManager;
 use std::{fs, path::PathBuf, sync::{Arc, Mutex}};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
@@ -195,9 +194,6 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(state) = app.try_state::<JCodeState>() {
                     jcode_acp::shutdown_all(&state);
                 }
-                if let Some(mcp) = app.try_state::<MCPManager>() {
-                    mcp.cleanup();
-                }
                 if let Some(state) = app.try_state::<AppLifecycleState>() {
                     state.exiting.store(true, Ordering::Relaxed);
                 }
@@ -221,7 +217,6 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| { show_main_window(app); }))
         .manage(jcode_state)
         .manage(AppLifecycleState { exiting: AtomicBool::new(false) })
-        .manage(MCPManager::new())
         .invoke_handler(tauri::generate_handler![
             operations::project_text, operations::restore_project_text, operations::startup_preference,
             jcode_acp::jcode_start_session,
@@ -269,10 +264,6 @@ pub fn run() {
             claude_import::copy_claude_skill,
             skill_installer::extract_skill_zip,
             database::app_query,
-            mcp_disconnect,
-            mcp_refresh_tools,
-            mcp_list_servers,
-            mcp_get_status,
             voice_api::voice_api_key_status,
             voice_api::voice_api_key_set,
             voice_api::voice_api_key_delete,
@@ -304,39 +295,6 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Tauri application");
 }
-
-#[tauri::command]
-async fn mcp_disconnect(state: tauri::State<'_, MCPManager>, name: String) -> Result<(), String> {
-    let manager = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.disconnect(&name))
-        .await
-        .map_err(|e| format!("MCP disconnect task failed: {e}"))?
-}
-
-#[tauri::command]
-async fn mcp_refresh_tools(state: tauri::State<'_, MCPManager>, name: String) -> Result<Vec<mcp_manager::MCPTool>, String> {
-    let manager = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.refresh_tools(&name))
-        .await
-        .map_err(|e| format!("MCP refresh task failed: {e}"))?
-}
-
-#[tauri::command]
-async fn mcp_list_servers(state: tauri::State<'_, MCPManager>) -> Result<Vec<mcp_manager::MCPServerStatus>, String> {
-    let manager = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.list_servers())
-        .await
-        .map_err(|e| format!("MCP list-servers task failed: {e}"))?
-}
-
-#[tauri::command]
-async fn mcp_get_status(state: tauri::State<'_, MCPManager>, name: String) -> Result<mcp_manager::MCPServerStatus, String> {
-    let manager = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.get_status(&name))
-        .await
-        .map_err(|e| format!("MCP status task failed: {e}"))?
-}
-
 
 // JCode's stdio transport does not currently accept a server-specific cwd.
 // This launch-only mode keeps JCode in charge of the MCP protocol and tools.

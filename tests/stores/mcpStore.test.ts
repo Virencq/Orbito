@@ -50,7 +50,7 @@ describe('mcpStore', () => {
     expect(servers[0].args).toEqual(['new.mjs'])
   })
 
-  it('removes a server and disconnects via Tauri', () => {
+  it('removes a local server and deletes its stored secrets without dead MCP IPC', () => {
     useMCPStore.getState().addServer({
       name: 'my-server',
       type: 'stdio',
@@ -58,7 +58,7 @@ describe('mcpStore', () => {
       args: ['server.mjs'],
     })
     useMCPStore.getState().setServerStatus('my-server', {
-      status: 'connected',
+      status: 'configured',
       tools: [],
       resources: [],
     })
@@ -67,16 +67,15 @@ describe('mcpStore', () => {
 
     const state = useMCPStore.getState()
     expect(state.servers).toHaveLength(0)
-    // Status should have been cleaned up
     expect(state.serverStatuses['my-server']).toBeUndefined()
-    // Should have called invoke('mcp_disconnect', ...)
-    expect(invoke).toHaveBeenCalledWith('mcp_disconnect', { name: 'my-server' })
+    expect(invoke).toHaveBeenCalledWith('mcp_secret_delete', { name: 'my-server' })
+    expect(invoke).not.toHaveBeenCalledWith('mcp_disconnect', expect.anything())
   })
 
   it('keeps a colliding local entry and never launches a WebView command', async () => {
     const local = { name: 'local', type: 'stdio' as const, command: 'node', args: ['my.js'], hasStoredSecrets: true }
     useMCPStore.setState({ servers: [local] })
-    invoke.mockResolvedValueOnce({ mcpServers: { local: { command: 'different' } } }).mockResolvedValueOnce([])
+    invoke.mockResolvedValueOnce({ mcpServers: { local: { command: 'different' } } })
     await useMCPStore.getState().refreshAllServers(true)
     expect(useMCPStore.getState().servers).toEqual([local])
     expect(useMCPStore.getState().serverStatuses.local.error).toContain('preserved')
@@ -94,7 +93,6 @@ describe('mcpStore', () => {
       disabled: true,
     })
 
-    // Toggle to enable — should call connectServer internally (which calls invoke)
     await useMCPStore.getState().toggleServer('my-server')
 
     const server = useMCPStore.getState().servers[0]
@@ -115,11 +113,9 @@ describe('mcpStore', () => {
     expect(useMCPStore.getState().servers[0].disabled).toBe(true)
   })
 
-  it('leaves enabled stdio servers dormant when no live process exists', async () => {
+  it('leaves enabled stdio servers configured without dead MCPManager IPC', async () => {
     invoke.mockImplementation(async (command: string) => {
       if (command === 'jcode_read_mcp_config') return { mcpServers: {} }
-      if (command === 'mcp_list_servers') return []
-      if (command === 'mcp_secret_get') return {}
       return undefined
     })
 
@@ -132,32 +128,21 @@ describe('mcpStore', () => {
 
     await useMCPStore.getState().refreshAllServers(true)
 
-    expect(invoke).toHaveBeenCalledWith('mcp_list_servers')
+    expect(invoke).not.toHaveBeenCalledWith('mcp_list_servers')
     expect(invoke).not.toHaveBeenCalledWith('mcp_connect', expect.anything())
     expect(useMCPStore.getState().serverStatuses.s1?.status).toBe('configured')
     expect(useMCPStore.getState().serverStatuses.s2?.status).toBe('configured')
   })
 
-  it('refreshes a single enabled server', async () => {
-    invoke.mockResolvedValueOnce({
-      name: 'my-server',
-      status: 'connected',
-      error: null,
-      tools: [{ name: 'read', description: 'Read file', input_schema: {} }],
-    })
-    // Second call is mcp_refresh_tools
-    invoke.mockResolvedValueOnce([{ name: 'read', description: 'Read file', input_schema: {} }])
-
+  it('marks an unregistered stdio server as configured without dead MCPManager IPC', async () => {
     useMCPStore.getState().addServer({
       name: 'my-server', type: 'stdio', command: 'node', args: [],
     })
 
     await useMCPStore.getState().refreshServer('my-server')
 
-    const status = useMCPStore.getState().serverStatuses['my-server']
-    expect(status?.status).toBe('connected')
-    expect(status?.tools).toHaveLength(1)
-    expect(status?.tools[0].name).toBe('read')
+    expect(invoke).not.toHaveBeenCalledWith('mcp_get_status', expect.anything())
+    expect(useMCPStore.getState().serverStatuses['my-server']?.status).toBe('configured')
   })
 
   it('updates existing server instead of duplicating when addServer receives the same name', () => {
@@ -185,7 +170,6 @@ describe('native MCP registration', () => {
   it('registers the exact launch config before discovering the native disk state', async () => {
     invoke.mockImplementation(async (command: string) => {
       if (command === 'jcode_read_mcp_config') return { mcpServers: { sellbird: {command:'python', cwd:'E:\\sellbird'} } }
-      if (command === 'mcp_list_servers') return []
       return undefined
     })
     await useMCPStore.getState().registerNativeServers([{ name: 'sellbird', type:'stdio', command:'python', args:['-P','-m','sellbird','mcp'], cwd:'E:\\sellbird', env:{KEY:'fixture'} }])

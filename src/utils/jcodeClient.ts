@@ -759,7 +759,6 @@ export async function subscribeStream(sessionId: string, handlers: StreamHandler
   }
 }
 
-export async function sendMcpToolResponse(_sessionId: string, _requestId: string, _result: unknown, _error?: string) {}
 export async function sendToolApproval(sessionId: string, requestId: string, decision: boolean) {
   await invoke('jcode_permission_response', {
     sessionId,
@@ -767,9 +766,6 @@ export async function sendToolApproval(sessionId: string, requestId: string, dec
     approve: decision,
   })
 }
-export function installJCodeFetchInterceptor() {}
-export function setServerConnection(_url: string, _token: string) {}
-export async function syncRuntimeConfig(_config: unknown) {}
 
 export interface SubagentInfo {
   name: string;

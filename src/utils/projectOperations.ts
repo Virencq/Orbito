@@ -58,13 +58,7 @@ export async function prepareConnectors(task: ScheduledTask) {
     if (!server || server.type === 'http' || server.type === 'sse')
       throw Error('Unavailable stdio connector: ' + name)
     if (server.nativeConfigured) continue
-    for (let attempt = 0; attempt < 2 && state().serverStatuses[name]?.status !== 'connected'; attempt++) {
-      if (state().serverStatuses[name]?.status !== 'connecting') await state().connectServer(name)
-      if (attempt === 0 && state().serverStatuses[name]?.status !== 'connected')
-        await new Promise((resolve) => setTimeout(resolve, 1000))
-    }
-    if (state().serverStatuses[name]?.status !== 'connected')
-      throw Error('Check connector credentials and configuration: ' + name)
+    throw Error('Register this connector in JCode from MCP Settings before running scheduled tasks: ' + name)
   }
 }
 export type Checkpoint = { id: number; project: string; root: string; file: string; content: string; at: number }

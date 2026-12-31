@@ -1,41 +1,13 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { invoke } from '@tauri-apps/api/core';
-import type { MCPServerConfig, MCPServerStatus, MCPTool, MCPResource } from '../types/mcp';
+import type { MCPServerConfig, MCPServerStatus } from '../types/mcp';
 import { markMcpConfigChanged } from '../utils/jcodeClient';
 import {
   redactMCPServersForPersistence,
   splitMCPServerSecrets,
   type MCPSecretBundle,
 } from '../utils/mcpConfigSecurity';
-
-// ---- Tauri command response types (matches Rust mcp_manager.rs) ----
-
-interface RustMCPTool {
-  name: string;
-  description: string;
-  input_schema: Record<string, unknown>;
-}
-
-interface RustMCPServerStatus {
-  name: string;
-  status: string;
-  error: string | null;
-  tools: RustMCPTool[];
-}
-
-interface RemoteMCPTool {
-  name: string;
-  description?: string;
-  inputSchema?: Record<string, unknown>;
-}
-
-interface RemoteMCPResource {
-  name: string;
-  uri: string;
-  description?: string;
-  mimeType?: string;
-}
 
 async function saveServerSecrets(config: MCPServerConfig): Promise<MCPServerConfig> {
   const split = splitMCPServerSecrets(config);
@@ -70,25 +42,6 @@ interface MCPState {
   connectServer: (name: string) => Promise<void>;
   disconnectServer: (name: string) => Promise<void>;
   installRemoteServer: (config: MCPServerConfig, autoConnect?: boolean) => Promise<void>;
-}
-
-// Helper to map Rust type to local type
-function mapRustTools(tools: RustMCPTool[]): MCPTool[] {
-  return tools.map(t => ({
-    name: t.name,
-    description: t.description || '',
-    inputSchema: t.input_schema || {},
-  }));
-}
-
-function mapRustStatus(rs: RustMCPServerStatus): MCPServerStatus {
-  return {
-    name: rs.name,
-    status: (rs.status as MCPServerStatus['status']) || 'error',
-    error: rs.error || undefined,
-    tools: mapRustTools(rs.tools || []),
-    resources: [],
-  };
 }
 
 const DEFAULT_SERVERS: MCPServerConfig[] = [];
@@ -166,13 +119,8 @@ export const useMCPStore = create<MCPState>()(
       },
 
       removeServer: (name) => {
-        // Disconnect from the correct backend without re-adding a status entry
-        // after the config has been removed.
         const server = get().servers.find((item) => item.name === name);
         if (server?.nativeConfigured) return; // Disable native entries without deleting credentials.
-        if (server?.type === 'stdio' && !server.nativeConfigured) {
-          invoke('mcp_disconnect', { name }).catch(() => {});
-        }
         invoke('mcp_secret_delete', { name }).catch(() => {});
 
         set((state) => {
@@ -215,17 +163,11 @@ export const useMCPStore = create<MCPState>()(
         if (!server || server.disabled) return;
 
         // Native JCode MCP servers are launched directly by JCode from ~/.jcode/mcp.json.
-        // Do not spawn a second stdio copy inside Orbito's Rust MCPManager.
         if (server.nativeConfigured) {
           get().setServerStatus(name, { status: 'configured', error: undefined, tools: [], resources: [] });
           return;
         }
 
-        get().setServerStatus(name, { status: 'connecting', tools: [], resources: [] });
-
-        // JCode ACP currently consumes MCP from on-disk stdio configuration.
-        // Do not pretend HTTP/SSE servers are connected through the removed
-        // S-Loop sidecar; surface the capability boundary explicitly.
         if (server.type === 'sse' || server.type === 'http') {
           get().setServerStatus(name, {
             status: 'error',
@@ -243,16 +185,6 @@ export const useMCPStore = create<MCPState>()(
       },
 
       disconnectServer: async (name) => {
-        const { servers } = get();
-        const server = servers.find((s) => s.name === name);
-
-        if (server?.type === 'stdio' && !server.nativeConfigured) {
-          try {
-            await invoke('mcp_disconnect', { name });
-          } catch {
-            // Ignore disconnect errors
-          }
-        }
         get().setServerStatus(name, { status: 'disabled', tools: [], resources: [] });
       },
 
@@ -301,19 +233,7 @@ export const useMCPStore = create<MCPState>()(
           return;
         }
 
-        // stdio: refresh via Rust backend
-        try {
-          const status = await invoke<RustMCPServerStatus>('mcp_get_status', { name });
-          get().setServerStatus(name, mapRustStatus(status));
-
-          // Refresh tools in background
-          if (status.status === 'connected') {
-            const tools = await invoke<RustMCPTool[]>('mcp_refresh_tools', { name });
-            get().setServerStatus(name, { tools: mapRustTools(tools || []) });
-          }
-        } catch {
-          get().setServerStatus(name, { status: 'configured', tools: [], resources: [] });
-        }
+        get().setServerStatus(name, { status: 'configured', error: undefined, tools: [], resources: [] });
       },
 
       refreshAllServers: async (force = false) => {
@@ -328,31 +248,34 @@ export const useMCPStore = create<MCPState>()(
             const rawServers = (diskConfig as Record<string, unknown>).mcpServers;
             if (rawServers && typeof rawServers === 'object' && !Array.isArray(rawServers)) {
               const currentNames = new Set(Object.keys(rawServers));
-              set(state => ({ servers: state.servers.flatMap(s => {
-                if (!s.nativeConfigured || currentNames.has(s.name)) return [s];
-                return s.savedLocally ? [{ ...s, nativeConfigured: false }] : [];
-              }) }));
-              for (const [name, raw] of Object.entries(rawServers as Record<string, unknown>)) {
-                if (!raw || typeof raw !== 'object') continue;
-                const item = raw as Record<string, unknown>;
-                const disabled = item.disabled === true || item.enabled === false;
-                const type = item.type === 'sse' ? 'sse' : item.type === 'http' || item.type === 'streamable-http' || typeof item.url === 'string' ? 'http' : 'stdio';
-                const command = typeof item.orbitoCommand === 'string' ? item.orbitoCommand : typeof item.command === 'string' ? item.command : undefined;
-                if (type === 'stdio' && !command) continue;
-                const config: MCPServerConfig = {
-                  name, type, command, disabled, nativeConfigured: true,
-                  ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}),
-                  ...(typeof item.url === 'string' ? { url: item.url } : {}),
-                };
-                const existing = get().servers.find(s => s.name === name);
-                if (existing && !existing.nativeConfigured) {
-                  conflicts.add(name);
-                  continue;
+              set(state => {
+                let nextServers = state.servers.flatMap(s => {
+                  if (!s.nativeConfigured || currentNames.has(s.name)) return [s];
+                  return s.savedLocally ? [{ ...s, nativeConfigured: false }] : [];
+                });
+                for (const [name, raw] of Object.entries(rawServers as Record<string, unknown>)) {
+                  if (!raw || typeof raw !== 'object') continue;
+                  const item = raw as Record<string, unknown>;
+                  const disabled = item.disabled === true || item.enabled === false;
+                  const type = item.type === 'sse' ? 'sse' : item.type === 'http' || item.type === 'streamable-http' || typeof item.url === 'string' ? 'http' : 'stdio';
+                  const command = typeof item.orbitoCommand === 'string' ? item.orbitoCommand : typeof item.command === 'string' ? item.command : undefined;
+                  if (type === 'stdio' && !command) continue;
+                  const config: MCPServerConfig = {
+                    name, type, command, disabled, nativeConfigured: true,
+                    ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}),
+                    ...(typeof item.url === 'string' ? { url: item.url } : {}),
+                  };
+                  const existing = nextServers.find(s => s.name === name);
+                  if (existing && !existing.nativeConfigured) {
+                    conflicts.add(name);
+                    continue;
+                  }
+                  nextServers = existing
+                    ? nextServers.map(s => s.name !== name ? s : s.savedLocally ? { ...s, disabled } : config)
+                    : [...nextServers, config];
                 }
-                set(state => ({ servers: existing
-                  ? state.servers.map(s => s.name !== name ? s : s.savedLocally ? { ...s, disabled } : config)
-                  : [...state.servers, config] }));
-              }
+                return { servers: nextServers };
+              });
             }
           }
         } catch (error) {
@@ -361,24 +284,12 @@ export const useMCPStore = create<MCPState>()(
         }
 
         const { servers } = get();
-        const enabledServers = servers.filter((s) => !s.disabled);
         const statusMap: Record<string, MCPServerStatus> = {};
 
-        // Fetch stdio MCP status from Rust backend
-        try {
-          const statuses = await invoke<RustMCPServerStatus[]>('mcp_list_servers');
-          for (const s of statuses) {
-            statusMap[s.name] = mapRustStatus(s);
-          }
-        } catch {
-          // A status refresh must never start every configured server.
-          // Leave enabled stdio servers dormant until the runtime requests one.
-        }
-
-        // JCode currently supports stdio MCP servers only. Mark configured
-        // remote entries explicitly instead of probing a removed sidecar.
-        for (const server of enabledServers) {
-          if (server.nativeConfigured) {
+        for (const server of servers) {
+          if (server.disabled) {
+            statusMap[server.name] = { name: server.name, status: 'disabled', tools: [], resources: [] };
+          } else if (server.nativeConfigured) {
             statusMap[server.name] = { name: server.name, status: 'configured', tools: [], resources: [] };
           } else if (server.type === 'sse' || server.type === 'http') {
             statusMap[server.name] = {
@@ -388,6 +299,8 @@ export const useMCPStore = create<MCPState>()(
               tools: [],
               resources: [],
             };
+          } else if (server.type === 'stdio') {
+            statusMap[server.name] = { name: server.name, status: 'configured', error: undefined, tools: [], resources: [] };
           }
         }
 
@@ -396,31 +309,7 @@ export const useMCPStore = create<MCPState>()(
             error: 'A JCode server has this name. The local configuration was preserved. Review both before registering.' };
         }
 
-        // Publish the live snapshot without auto-starting configured stdio
-        // servers. They remain dormant until a request explicitly needs them.
-        // JCode ACP owns its configured MCP runtime; this store must not spawn
-        // a second process for every enabled server during application startup.
         set({ serverStatuses: statusMap });
-
-        for (const server of enabledServers) {
-          if (server.type === 'stdio' && !statusMap[server.name]) {
-            statusMap[server.name] = {
-              name: server.name,
-              status: 'configured',
-              error: undefined,
-              tools: [],
-              resources: [],
-            };
-          }
-        }
-        set({ serverStatuses: statusMap });
-
-        // Mark disabled servers
-        for (const server of servers) {
-          if (server.disabled) {
-            get().setServerStatus(server.name, { status: 'disabled', tools: [], resources: [] });
-          }
-        }
         })();
         mcpStartupDiscovery = discovery;
         await discovery;
