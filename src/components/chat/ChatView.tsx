@@ -359,6 +359,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       const pendingMessageId = 'pending-' + crypto.randomUUID()
       const current = () => !turn.cancelled && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId
       let subscribed: string | undefined
+      let releaseUnconsumedSession: (() => void) | undefined
       try {
         const uid = crypto.randomUUID()
         const userMessage: KiloMessage = {
@@ -366,24 +367,76 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           parts: [{ id: uid + '-0', type: 'text', text: content, sessionID: sid, messageID: uid }],
         }
         startStreaming(sid, pendingMessageId, editId ? { originalId: editId, replacement: userMessage } : undefined)
-        if (!editId) {
-          const saveStartedAt = startPerformanceTimer()
-          const saved = await addMessage(sid, userMessage)
-          recordPerformance('prompt.user-message-save.complete', { durationMs: elapsedPerformanceMs(saveStartedAt), saved, mode: workspaceMode })
-          if (!saved) {
-            setError('Your prompt could not be saved. It has been kept on screen; retry after checking local storage.')
-            return
+        const trimmed = content.trim()
+        const isLocalCommand = !images?.length && (
+          /^\/run\s+[\s\S]+$/i.test(trimmed) ||
+          /^\/workflow\s+.+?\s*\|\s*[\s\S]+$/i.test(trimmed) ||
+          Boolean(parseMcpImport(content)) ||
+          /^(?:jcode\s+(?:version|--version|-v)|\/jcode\s+version)$/i.test(trimmed)
+        )
+
+        // Start independent I/O immediately so SQLite persistence, history load,
+        // global instruction warm, and ACP startup overlap instead of chaining.
+        let pid = useAppStore.getState().sessions.find(s => s.id === sid)?.piId ?? null
+        let freshRuntime = !pid
+        let jcodeSessionPromise: Promise<Awaited<ReturnType<typeof JCode.createSession>> | null> | null = null
+        let jcodeSessionConsumed = false
+        if (!isLocalCommand) {
+          void JCode.readGlobalInstructions().catch(() => {})
+          if (pid && (editId || JCode.isSessionMcpStale(pid))) {
+            const previous = pid
+            pid = null
+            freshRuntime = true
+            useAppStore.getState().setSessionPiId(sid, undefined)
+            void JCode.deleteSession(previous).catch(() => {})
+          }
+          if (!pid) {
+            const createSessionStartedAt = startPerformanceTimer()
+            recordPerformance('prompt.jcode-session-create.begin', { mode: workspaceMode })
+            jcodeSessionPromise = JCode.takeProjectSession(sid, workspaceDir ?? undefined)
+              .then((ks) => {
+                recordPerformance('prompt.jcode-session-create.complete', {
+                  durationMs: elapsedPerformanceMs(createSessionStartedAt),
+                  submitToSessionReadyMs: elapsedPerformanceMs(submitStartedAt),
+                })
+                return ks
+              })
+              .catch(() => {
+                recordPerformance('prompt.jcode-session-create.failed', { durationMs: elapsedPerformanceMs(createSessionStartedAt), failed: true })
+                return null
+              })
           }
         }
-        if (!current()) return
+        releaseUnconsumedSession = () => {
+          if (jcodeSessionPromise && !jcodeSessionConsumed) {
+            jcodeSessionConsumed = true
+            const pending = jcodeSessionPromise
+            void pending.then((ks) => { if (ks) void JCode.deleteSession(ks.id).catch(() => {}) }).catch(() => {})
+          }
+        }
 
-        // Ensure a restored session uses the complete local transcript, not a
-        // stale or partially loaded sidebar snapshot.
+        const saveStartedAt = startPerformanceTimer()
+        const savePromise = editId
+          ? Promise.resolve(true)
+          : addMessage(sid, userMessage).then((ok) => {
+              recordPerformance('prompt.user-message-save.complete', { durationMs: elapsedPerformanceMs(saveStartedAt), saved: ok, mode: workspaceMode })
+              return ok
+            })
         const historyStartedAt = startPerformanceTimer()
-        await useAppStore.getState().loadMessages(sid)
-        recordPerformance('prompt.history-ready', { durationMs: elapsedPerformanceMs(historyStartedAt), mode: workspaceMode })
-        if (!current()) return
-        if (useAppStore.getState().chatErrors[sid]?.startsWith('Could not load chat history')) return
+        const historyPromise = useAppStore.getState().loadMessages(sid).then(() => {
+          recordPerformance('prompt.history-ready', { durationMs: elapsedPerformanceMs(historyStartedAt), mode: workspaceMode })
+        })
+        const [saved] = await Promise.all([savePromise, historyPromise])
+        if (!saved) {
+          releaseUnconsumedSession()
+          setError('Your prompt could not be saved. It has been kept on screen; retry after checking local storage.')
+          return
+        }
+        if (!current()) { releaseUnconsumedSession(); return }
+        if (useAppStore.getState().chatErrors[sid]?.startsWith('Could not load chat history')) {
+          releaseUnconsumedSession()
+          return
+        }
         const savedHistory = useAppStore.getState().sessionMessages[sid] ?? []
         const priorHistory = editId
           ? savedHistory.slice(0, savedHistory.findIndex((message) => message.info.id === editId))
@@ -419,8 +472,9 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         // Explicit project-chat execution uses the existing persistent runner, not a
         // second swarm engine. Never silently convert ordinary questions or edits
         // of old messages into jobs with new side effects.
-        const runGoal = /^\/run\s+([\s\S]+)$/i.exec(content.trim())?.[1]?.trim()
+        const runGoal = /^\/run\s+([\s\S]+)$/i.exec(trimmed)?.[1]?.trim()
         if (runGoal && !images?.length && !editId) {
+          releaseUnconsumedSession()
           if (!activeProject?.id || !workspaceDir) {
             setError('Open a project with a workspace folder before using /run.')
             return
@@ -448,8 +502,9 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         }
 
         // Local drafts always require review before a schedule becomes active.
-        const workflow=/^\/workflow\s+(.+?)\s*\|\s*([\s\S]+)$/i.exec(content.trim())
+        const workflow=/^\/workflow\s+(.+?)\s*\|\s*([\s\S]+)$/i.exec(trimmed)
         if(workflow&&!images?.length){
+          releaseUnconsumedSession()
           const messageId='draft-'+crypto.randomUUID()
           window.dispatchEvent(new CustomEvent('orbito:workflow',{detail:{projectId:activeProject?.id,when:workflow[1],text:workflow[2]}}))
           await complete({info:{id:messageId,sessionID:sid,role:'assistant',time:{created:Date.now()}},
@@ -461,6 +516,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         // It never executes a model-generated shell command or sends credentials to the model.
         const mcpImport = !images?.length ? parseMcpImport(content) : null;
         if (mcpImport) {
+          releaseUnconsumedSession()
           const messageId = 'mcp-import-' + crypto.randomUUID();
           let answer: string;
           try {
@@ -477,7 +533,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
 
         // Version diagnostics are local CLI commands, not model prompts. Keep them
         // independent of project context, ACP initialization and swarm orchestration.
-        if (!images?.length && /^(?:jcode\s+(?:version|--version|-v)|\/jcode\s+version)$/i.test(content.trim())) {
+        if (!images?.length && /^(?:jcode\s+(?:version|--version|-v)|\/jcode\s+version)$/i.test(trimmed)) {
+          releaseUnconsumedSession()
           const messageId = 'jcode-version-' + crypto.randomUUID()
           try {
             const version = await JCode.version()
@@ -494,41 +551,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         // JCode owns MCP configuration and tool execution. Do not synchronize
         // Orbito's MCP store on every prompt; that adds startup latency and creates
         // a second source of truth.
-
-        // Warm the shared cached instruction read while ACP starts; prompt() still
-        // enforces successful loading before dispatch. This is not a second disk read.
-        void JCode.readGlobalInstructions().catch(() => {})
-        // Start ACP process/session initialization immediately, then overlap it
-        // with local prompt-context assembly below. The CLI process startup and
-        // instruction/skill reads are independent, so awaiting them sequentially
-        // unnecessarily adds both durations to the first-response path.
-        let pid = useAppStore.getState().sessions.find(s => s.id === sid)?.piId ?? null
-        // An edited turn is a new branch; never leave superseded turns in the
-        // model's live runtime context. The saved branch remains until commit.
-        if (pid && (editId || JCode.isSessionMcpStale(pid))) {
-          const previous = pid
-          pid = null
-          useAppStore.getState().setSessionPiId(sid, undefined)
-          void JCode.deleteSession(previous).catch(() => {})
-        }
-        const freshRuntime = !pid
-        let jcodeSessionPromise: Promise<Awaited<ReturnType<typeof JCode.createSession>> | null> | null = null
-        if (!pid) {
-          const createSessionStartedAt = startPerformanceTimer()
-          recordPerformance('prompt.jcode-session-create.begin', { mode: workspaceMode })
-          jcodeSessionPromise = JCode.takeProjectSession(sid, workspaceDir ?? undefined)
-            .then((ks) => {
-              recordPerformance('prompt.jcode-session-create.complete', {
-                durationMs: elapsedPerformanceMs(createSessionStartedAt),
-                submitToSessionReadyMs: elapsedPerformanceMs(submitStartedAt),
-              })
-              return ks
-            })
-            .catch((error) => {
-              recordPerformance('prompt.jcode-session-create.failed', { durationMs: elapsedPerformanceMs(createSessionStartedAt), failed: true })
-              return null
-            })
-        }
+        jcodeSessionConsumed = true
 
         const protectionStartedAt = startPerformanceTimer()
         const protectPromise = protect(activeProject?.id, activeProject?.path).then(
@@ -785,6 +808,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       } catch (reason) {
         if (!turn.cancelled) setError(reason instanceof Error ? reason.message : String(reason))
       } finally {
+        releaseUnconsumedSession?.()
         // Failed edits must not keep a runtime containing an uncommitted branch.
         if (turn.editing && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId) {
           const runtime = useAppStore.getState().sessions.find((item) => item.id === sessionId)?.piId

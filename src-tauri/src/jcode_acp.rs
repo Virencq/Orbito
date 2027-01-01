@@ -78,7 +78,7 @@ impl Drop for ChildKillGuard {
 fn spawn_stdout_reader(stdout: ChildStdout) -> mpsc::Receiver<Result<String, String>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
+        for line in BufReader::with_capacity(64 * 1024, stdout).lines() {
             match line {
                 Ok(line) => {
                     if tx.send(Ok(line)).is_err() {
@@ -237,20 +237,31 @@ fn find_jcode() -> Result<PathBuf, String> {
         if !seen.insert(key) {
             continue;
         }
-        let executable = if candidate.components().count() == 1 {
-            candidate.clone()
-        } else if candidate.is_file() {
-            candidate.clone()
-        } else {
-            continue;
-        };
-        let mut version_command = Command::new(&executable);
+        let is_bare_command = candidate.components().count() == 1;
+        if !is_bare_command {
+            if !candidate.is_file() {
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if std::fs::metadata(&candidate)
+                    .map(|meta| meta.permissions().mode() & 0o111 == 0)
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+            }
+            let _ = JCODE_EXECUTABLE.set(candidate.clone());
+            return Ok(candidate);
+        }
+        let mut version_command = Command::new(&candidate);
         version_command.arg("--version")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         configure_no_console(&mut version_command);
         if version_command.status().is_ok_and(|status| status.success()) {
-            let _ = JCODE_EXECUTABLE.set(executable.clone());
-            return Ok(executable);
+            let _ = JCODE_EXECUTABLE.set(candidate.clone());
+            return Ok(candidate);
         }
     }
 
@@ -272,14 +283,15 @@ fn start_reader(
             let line = line.trim();
             if line.is_empty() { continue; }
             let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
-            if value.get("method").is_none() && (value.get("result").is_some() || value.get("error").is_some()) {
+            let method = value.get("method").and_then(Value::as_str);
+            if method.is_none() && (value.get("result").is_some() || value.get("error").is_some()) {
                 if let Ok(mut pending) = close_ack.lock() {
                     if pending.as_ref().is_some_and(|(id, _)| value.get("id").and_then(Value::as_u64) == Some(*id)) {
                         if let Some((_, ack)) = pending.take() { let _ = ack.send(()); }
                     }
                 }
             }
-            if matches!(value.get("method").and_then(Value::as_str), Some("session/request_permission" | "session/permission_request")) {
+            if matches!(method, Some("session/request_permission" | "session/permission_request")) {
                 if let Some(raw_id) = value.get("id").cloned() {
                     if let Some(key) = rpc_id_key(&raw_id) {
                         if let Ok(mut requests) = permission_requests.lock() {
@@ -288,7 +300,7 @@ fn start_reader(
                     }
                 }
             }
-            if value.get("method").and_then(Value::as_str).is_some() || value.get("result").is_some() || value.get("error").is_some() {
+            if method.is_some() || value.get("result").is_some() || value.get("error").is_some() {
                 let _ = app.emit_to("main", "jcode://event", JCodeEvent { session_id: session_key.clone(), event: value });
             }
         }
@@ -393,10 +405,6 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
         let _ = previous.child.kill();
         let _ = previous.child.wait();
     }
-    let _ = app.emit_to("main", "jcode://event", JCodeEvent {
-        session_id: session_id.clone(),
-        event: json!({"method":"orbito/capabilities","params":{"agentCapabilityNames":capability_names}}),
-    });
     start_reader(app, session_id.clone(), response_rx, permission_requests, state.clone(), close_ack, diagnostics);
     Ok(session_id)
 }
