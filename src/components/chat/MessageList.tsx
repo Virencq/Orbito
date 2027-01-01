@@ -70,7 +70,7 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
     const result: KiloMessage[] = []
     for (const msg of messages) {
       const last = result[result.length - 1]
-      if (last && !last.info.tokens && !msg.info.tokens && last.info.role === 'assistant' && msg.info.role === 'assistant') {
+      if (last && !last.info.tokens && last.info.contextUsed === undefined && !msg.info.tokens && msg.info.contextUsed === undefined && last.info.role === 'assistant' && msg.info.role === 'assistant') {
         result[result.length - 1] = {
           ...last,
           parts: [...last.parts, ...msg.parts],
@@ -100,7 +100,7 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
   const live: KiloMessage | undefined = streamingMessage?.isStreaming && (streamingMessage.parts.length || streamingMessage.contextUsed !== undefined)
     ? { info: { id: streamingMessage.messageID, sessionID: sessionId, role: 'assistant', time: { created: 0 } }, parts: streamingMessage.parts }
     : undefined
-  const merge = !!live && streamingMessage?.contextUsed === undefined && !tail?.info.tokens && tail?.info.role === 'assistant'
+  const merge = !!live && streamingMessage?.contextUsed === undefined && !tail?.info.tokens && tail?.info.contextUsed === undefined && tail?.info.role === 'assistant'
   const last = merge ? { ...tail, parts: [...tail.parts, ...live.parts] } : live ?? tail
 
   const groupedMessageCount = history.length + (live && !merge ? 1 : 0)

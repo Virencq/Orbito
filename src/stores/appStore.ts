@@ -579,7 +579,7 @@ export const useAppStore = create<AppState>()(
       updateContextUsed: (sessionId, messageId, used) => {
         transientSet(state => {
           const live = state.streamingMessage[sessionId]
-          if (live?.messageID !== messageId || live.contextUsed === used) return state
+          if (!Number.isSafeInteger(used) || used < 0 || live?.messageID !== messageId || live.contextUsed === used) return state
           return { streamingMessage: { ...state.streamingMessage, [sessionId]: { ...live, contextUsed: used } } }
         })
       },
@@ -597,7 +597,7 @@ export const useAppStore = create<AppState>()(
         }
 
         const newMessage: KiloMessage = {
-          info: tokens ? { ...info, tokens } : info,
+          info: { ...info, ...(tokens && { tokens }), ...(streaming.contextUsed !== undefined && { contextUsed: streaming.contextUsed }) },
           parts: streaming.parts,
         }
 

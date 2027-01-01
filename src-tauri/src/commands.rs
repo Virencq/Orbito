@@ -35,6 +35,37 @@ pub struct RemoteSkillEntry {
     pub install_mode: String,
 }
 
+// Windows canonical paths often have a verbatim prefix, while dialog grants
+// may be represented as ordinary drive/UNC paths. Only try an alias if it
+// resolves back to the *same* canonical target (never strip arbitrary prefixes).
+#[cfg(windows)]
+fn ordinary_windows_alias(target: &std::path::Path) -> Option<std::path::PathBuf> {
+    let text = target.to_str()?;
+    let alias = if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{unc}"))
+    } else {
+        let drive = text.strip_prefix(r"\\?\")?;
+        let bytes = drive.as_bytes();
+        if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+            return None;
+        }
+        std::path::PathBuf::from(drive)
+    };
+    (alias.canonicalize().ok().as_deref() == Some(target)).then_some(alias)
+}
+
+fn scope_allows(app: &tauri::AppHandle, target: &std::path::Path) -> bool {
+    use tauri_plugin_fs::FsExt;
+    let scope = app.fs_scope();
+    if scope.is_forbidden(target) { return false; }
+    if scope.is_allowed(target) { return true; }
+    #[cfg(windows)]
+    if let Some(alias) = ordinary_windows_alias(target) {
+        return !scope.is_forbidden(&alias) && scope.is_allowed(&alias);
+    }
+    false
+}
+
 // Dialog selections are granted by the native fs plugin. Restored projects
 // and dropped files require a native decision, never a WebView-supplied root.
 fn scoped_path(app: &tauri::AppHandle, path: &str, write: bool) -> Result<std::path::PathBuf, String> {
@@ -53,23 +84,28 @@ fn scoped_path(app: &tauri::AppHandle, path: &str, write: bool) -> Result<std::p
         requested.canonicalize().map_err(|e| e.to_string())?
     };
     let scope = app.fs_scope();
+    if scope.is_forbidden(&target) { return Err("File access explicitly denied".into()); }
     // A file picked for reading must not implicitly grant write permission.
-    let permitted = || scope.is_allowed(&target)
-        && (!write || target.parent().is_some_and(|parent| scope.is_allowed(parent)));
+    let permitted = || scope_allows(app, &target)
+        && (!write || target.parent().is_some_and(|parent| scope_allows(app, parent)));
     if permitted() { return Ok(target); }
     let _lock = PROMPT.lock().map_err(|e| e.to_string())?;
     if permitted() { return Ok(target); }
     let directory = !write && target.is_dir();
     let action = if directory { "read this folder and its contents and edit project instruction files in it" }
         else if write { "write this instruction file once" } else { "read this file" };
-    if !app.dialog().message(format!("Allow Orbito to {action}?\n{target:?}"))
+    #[cfg(windows)]
+    let dialog_path = ordinary_windows_alias(&target).unwrap_or_else(|| target.clone());
+    #[cfg(not(windows))]
+    let dialog_path = target.clone();
+    if !app.dialog().message(format!("Allow Orbito to {action}?\n{}", dialog_path.display()))
         .title("Project file access").buttons(MessageDialogButtons::OkCancel).blocking_show() {
         return Err("File access declined".into());
     }
     if write { return Ok(target); }
     if directory { scope.allow_directory(&target, true) } else { scope.allow_file(&target) }
         .map_err(|e| e.to_string())?;
-    if !scope.is_allowed(&target) { return Err("File outside allowed scope".into()); }
+    if !scope_allows(app, &target) { return Err("File outside allowed scope".into()); }
     Ok(target)
 }
 
@@ -122,26 +158,82 @@ fn list_entries(root: &std::path::Path, display: &str) -> Result<Vec<FileEntry>,
     Ok(files)
 }
 
+const MAX_TEXT_BYTES: usize = 5 * 1024 * 1024;
+
+fn read_text_bounded(path: &std::path::Path) -> Result<String, String> {
+    if !path.is_file() { return Err("Expected regular file".into()); }
+    let file = std::fs::File::open(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let mut bytes = Vec::with_capacity(MAX_TEXT_BYTES.min(64 * 1024));
+    file.take((MAX_TEXT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read file: {e}"))?;
+    if bytes.len() > MAX_TEXT_BYTES {
+        return Err("Text file exceeds the 5 MiB read limit".to_string());
+    }
+    String::from_utf8(bytes).map_err(|e| format!("File is not valid UTF-8 text: {e}"))
+}
+
 /// Read a text file and return its contents, capped at 5 MiB.
 #[tauri::command]
 pub async fn read_text_file(app: tauri::AppHandle, path: String) -> Result<String, String> {
-    const MAX_TEXT_BYTES: usize = 5 * 1024 * 1024;
-
     tauri::async_runtime::spawn_blocking(move || {
         let path = scoped_path(&app, &path, false)?;
-        if !path.is_file() { return Err("Expected regular file".into()); }
-        let file = std::fs::File::open(&path).map_err(|e| format!("Failed to read file: {e}"))?;
-        let mut bytes = Vec::with_capacity(MAX_TEXT_BYTES.min(64 * 1024));
-        file.take((MAX_TEXT_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("Failed to read file: {e}"))?;
-        if bytes.len() > MAX_TEXT_BYTES {
-            return Err("Text file exceeds the 5 MiB read limit".to_string());
+        read_text_bounded(&path)
+    }).await.map_err(|e| format!("File read interrupted: {e}"))?
+}
+
+#[derive(Serialize)]
+pub struct ProjectInstructionFile {
+    name: String,
+    path: String,
+    content: String,
+}
+
+/// Only the fixed project instruction names are eligible; a link escaping the
+/// canonical root is never treated as an instruction from this project.
+fn project_instruction_paths(root: &std::path::Path) -> Vec<(&'static str, std::path::PathBuf)> {
+    let mut seen = std::collections::HashSet::new();
+    ["AGENTS.md", "CLAUDE.md", "JCODE.md", "jcode.md"].into_iter()
+        .filter_map(|name| {
+            let path = root.join(name).canonicalize().ok()?;
+            if !path.starts_with(root) || !path.is_file() || !seen.insert(path.clone()) {
+                return None;
+            }
+            Some((name, path))
+        }).collect()
+}
+
+/// Authorize the project once, then read its optional instruction files in a
+/// single IPC call. Restored folders still require explicit native approval;
+/// a supplied path alone never grants access. No per-file permission prompts.
+#[tauri::command]
+pub async fn read_project_instruction_files(app: tauri::AppHandle, directory: String) -> Result<Vec<ProjectInstructionFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let requested = std::path::Path::new(&directory);
+        if !requested.is_absolute() || directory.chars().any(char::is_control) {
+            return Err("An absolute local path is required".into());
         }
-        String::from_utf8(bytes).map_err(|e| format!("File is not valid UTF-8 text: {e}"))
-    })
-    .await
-    .map_err(|e| format!("File read interrupted: {e}"))?
+        let root = requested.canonicalize().map_err(|e| e.to_string())?;
+        if !root.is_dir() { return Err("Expected project directory".into()); }
+        let candidates = project_instruction_paths(&root);
+        if candidates.is_empty() { return Ok(vec![]); }
+        // Existing file-only grants stay valid without expanding their scope.
+        if candidates.iter().any(|(_, path)| !scope_allows(&app, path)) {
+            scoped_path(&app, &directory, false)?;
+        }
+        Ok(candidates.into_iter().filter_map(|(name, path)| {
+            // Keep the actual child scope check, including explicit denials.
+            if !scope_allows(&app, &path) { return None; }
+            let content = read_text_bounded(&path).ok()?;
+            let content = content.trim();
+            if content.is_empty() { return None; }
+            Some(ProjectInstructionFile {
+                name: name.to_string(),
+                path: requested.join(name).to_string_lossy().into_owned(),
+                content: content.to_string(),
+            })
+        }).collect())
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// Write a UTF-8 text file. Used for project instruction files edited in Orbito.
@@ -538,4 +630,42 @@ pub async fn search_remote_skills(source: String, query: Option<String>) -> Resu
 
     results.sort_by(|a, b| b.downloads.unwrap_or(0).cmp(&a.downloads.unwrap_or(0)));
     Ok(results)
+}
+
+#[cfg(test)]
+mod project_instruction_scope_tests {
+    use super::*;
+
+    #[test]
+    fn only_fixed_instruction_names_inside_the_canonical_project_are_read() {
+        let directory = std::env::temp_dir().join(format!("orbito-scope-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let root = directory.canonicalize().unwrap();
+        std::fs::write(root.join("JCODE.md"), "instructions").unwrap();
+        std::fs::write(root.join("secret.txt"), "not an instruction").unwrap();
+        let paths = project_instruction_paths(&root);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].0, "JCODE.md");
+        assert_eq!(read_text_bounded(&paths[0].1).unwrap(), "instructions");
+        #[cfg(windows)]
+        {
+            let alias = ordinary_windows_alias(&paths[0].1).expect("canonical drive/UNC alias");
+            assert_eq!(alias.canonicalize().unwrap(), paths[0].1);
+            assert!(!alias.to_string_lossy().starts_with(r"\\?\"));
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn instruction_symlink_outside_project_is_not_read() {
+        let directory = std::env::temp_dir().join(format!("orbito-scope-{}", uuid::Uuid::new_v4()));
+        let project = directory.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let outside = directory.join("outside.md");
+        std::fs::write(&outside, "outside").unwrap();
+        std::os::unix::fs::symlink(outside, project.join("JCODE.md")).unwrap();
+        assert!(project_instruction_paths(&project.canonicalize().unwrap()).is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

@@ -39,6 +39,7 @@ export const MessageItem = memo(function MessageItem({ message, isStreaming = fa
   // renders do not regroup a completed message.
   const blocks = useMemo(() => groupPartsIntoBlocks(message.parts), [message.parts])
 
+  contextUsed = contextUsed ?? message.info.contextUsed
   const firstStack = blocks.findIndex(block => block.type === 'stack')
 
   const isThinking = useMemo(() => {

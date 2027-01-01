@@ -647,6 +647,10 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
         finish({ text: '', error: String(rpc.error?.message || rpc.error) })
       } else if (!rpc?.method && rpc?.result?.stopReason) {
         tokens = turnUsage(rpc.result.usage)
+        recordPerformance('prompt.acp-usage.complete', {
+          inputReported: tokens?.input !== undefined,
+          outputReported: tokens?.output !== undefined,
+        })
         const reason = rpc.result.stopReason
         const roster = useNativeRosters.getState()[sessionId]
         const unfinished = roster?.connected ? unfinishedWorkerCount(roster.workers) : 0

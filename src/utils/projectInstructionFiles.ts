@@ -34,26 +34,12 @@ export function readProjectInstructionFiles(directory: string): Promise<ProjectI
 }
 
 async function loadInstructionFiles(directory: string): Promise<ProjectInstructionFile[]> {
-  const uniqueFiles = PROJECT_INSTRUCTION_FILE_NAMES
-    .map((name) => ({ name, path: joinPath(directory, name) }))
-    .filter((file, index, files) =>
-      files.findIndex((candidate) => candidate.path === file.path) === index,
-    )
-
-  // The files are independent optional reads. Run them concurrently to avoid
-  // serializing four frontend-to-Rust IPC round trips on each prompt.
-  const results = await Promise.all(uniqueFiles.map(async ({ name, path }): Promise<ProjectInstructionFile | null> => {
-    try {
-      const content = await invoke<string>('read_text_file', { path })
-      const normalizedContent = content.trim()
-      return normalizedContent ? { name, path, content: normalizedContent } : null
-    } catch {
-      // Missing optional instruction files are expected.
-      return null
-    }
-  }))
-
-  return results.filter((file): file is ProjectInstructionFile => file !== null)
+  try {
+    return await invoke<ProjectInstructionFile[]>('read_project_instruction_files', { directory })
+  } catch {
+    // Optional files can be missing or the native permission can be declined.
+    return []
+  }
 }
 
 /**

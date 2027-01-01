@@ -101,7 +101,7 @@ export function StackBlock({ parts, isStreaming, tokens, contextUsed, showUsage 
           <span className="tabular-nums">{toolCount} {toolCount === 1 ? 'call' : 'calls'}</span>
           {isStreaming && <span className="tabular-nums">{elapsed}s</span>}
           {showUsage && <UsageCounters tokens={tokens} contextUsed={contextUsed} isStreaming={isStreaming} />}
-          {hasRunningTool && (
+          {isStreaming && hasRunningTool && (
             <span className="flex items-center gap-1 text-[var(--color-accent)]">
               <Sparkles size={12} className="animate-spin-slow" />Running
             </span>

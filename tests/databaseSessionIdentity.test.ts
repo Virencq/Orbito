@@ -96,11 +96,12 @@ it('round-trips reported per-turn usage through persisted message metadata', asy
   const db = await import('../src/utils/database')
   const { sessionUsage } = await import('../src/utils/tokenUsage')
   execute.mockReset().mockResolvedValue(undefined)
-  const info = { id: 'answer', sessionID: 'usage-chat', role: 'assistant', time: { created: 1 }, tokens: { input: 18400, output: 0 } }
+  const info = { id: 'answer', sessionID: 'usage-chat', role: 'assistant', time: { created: 1 }, tokens: { input: 18400, output: 0 }, contextUsed: 900 }
   await db.saveMessage('answer', 'usage-chat', 'assistant', [], info)
   const [id, session_id, role, parts, serializedInfo, created_at] = execute.mock.calls[0][1]
   select.mockResolvedValueOnce([{ id, session_id, role, parts, info: serializedInfo, created_at }])
   const restored = await db.getMessages('usage-chat')
   expect(restored[0].info.tokens).toEqual(info.tokens)
+  expect(restored[0].info.contextUsed).toBe(900)
   expect(sessionUsage(restored)).toEqual({tokens: info.tokens, partial: false})
 })

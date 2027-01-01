@@ -759,7 +759,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             if (pid && !result.cancellationRequested) void JCode.deleteSession(pid).catch(() => {})
           }
           setError(result.error)
-          if (!editId && (result.tokens || useAppStore.getState().streamingMessage[sid]?.parts.length)) finishStreaming(sid, result.tokens)
+          if (!editId && (result.tokens || useAppStore.getState().streamingMessage[sid]?.contextUsed !== undefined || useAppStore.getState().streamingMessage[sid]?.parts.length)) finishStreaming(sid, result.tokens)
           usePetStore.getState().onError()
           if (getVoiceConversation().active) {
             setVoiceConversation(false, 'error', result.error)
@@ -793,7 +793,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         }
 
         const completedMessage: KiloMessage = {
-          info: { id: msgID, sessionID: sid, tokens: result.tokens, role: 'assistant', time: { created: Date.now() } },
+          info: { id: msgID, sessionID: sid, tokens: result.tokens, contextUsed: sm?.contextUsed, role: 'assistant', time: { created: Date.now() } },
           parts: accumulatedParts,
         }
 
@@ -877,7 +877,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     }
     if (activeSessionId) {
       const store = useAppStore.getState()
-      if (turn?.editing || !store.streamingMessage[activeSessionId]?.parts.length) store.discardStream(activeSessionId)
+      if (turn?.editing || (!store.streamingMessage[activeSessionId]?.parts.length && store.streamingMessage[activeSessionId]?.contextUsed === undefined)) store.discardStream(activeSessionId)
       else finishStreaming(activeSessionId)
     }
     if (getVoiceConversation().active) setVoiceConversation(false)

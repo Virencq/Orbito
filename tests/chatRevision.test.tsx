@@ -138,3 +138,18 @@ it('shows live context separately, then displays saved actual counts and chat to
   fireEvent.click(screen.getAllByText('Activity')[1])
   expect(screen.getByText('Saved chat usage: Input 18,500 · Output 1,220')).toBeVisible()
 })
+
+it('retains last reported context separately from missing actual usage and stops the Running indicator after completion', () => {
+  const saved = message('saved context', 'assistant')
+  saved.info.contextUsed = 420
+  saved.parts.unshift({
+    id: 'tool', sessionID: 'project', messageID: 'saved context', type: 'tool', tool: 'Search', callID: 'tool',
+    state: { status: 'running' },
+  })
+  useAppStore.setState({sessionMessages: {project: [saved]}, streamingMessage: {}})
+  render(<MessageList sessionId="project" />)
+  expect(screen.getByText('Last context ~420')).toBeVisible()
+  expect(screen.getByText('Usage unavailable')).toBeVisible()
+  expect(screen.queryByText('Running')).toBeNull()
+  expect(screen.queryByText('↑ 420')).toBeNull()
+})

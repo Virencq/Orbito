@@ -56,6 +56,9 @@ jobs:
       - name: Run native MCP registration regressions
         run: node scripts/with-native-build-env.mjs cargo test --manifest-path src-tauri/Cargo.toml --lib native_mcp_registration_tests
 
+      - name: Run native project instruction scope regressions
+        run: node scripts/with-native-build-env.mjs cargo test --manifest-path src-tauri/Cargo.toml --lib project_instruction_scope_tests
+
       - name: Build Windows installer once
         run: npm run tauri:build
 
