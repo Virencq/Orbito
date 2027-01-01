@@ -138,6 +138,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
   // Coalesce high-frequency ACP text deltas into short UI batches. Tool and
   // reasoning events flush first so visible event order remains deterministic.
   const pendingTextDeltasRef = useRef(new Map<string, Map<string, string>>())
+  const needsParagraphBreakRef = useRef(new Set<string>())
   const streamFlushTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   // Timing belongs to the accepted turn, not the currently visible chat.
   const promptTimingsRef = useRef(new Map<string, { startedAt: number; mode: string; firstOutput: boolean; firstVisible: boolean }>())
@@ -182,13 +183,37 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
 
   const subscribeStream = useCallback(async (jcodeSessionId: string, sid: string) => {
     streamUnsubsRef.current.get(jcodeSessionId)?.()
+    needsParagraphBreakRef.current.delete(sid)
+    const markPostToolBreak = () => {
+      const current = useAppStore.getState().streamingMessage[sid]
+      if (current?.parts.some((part) => part.type === 'text' && part.text.length > 0)) {
+        needsParagraphBreakRef.current.add(sid)
+      }
+    }
     const messageId = useAppStore.getState().streamingMessage[sid]?.messageID
     const unsubscribe = await JCode.subscribeStream(jcodeSessionId, {
       onUsage: used => {
         if (messageId && used >= 0) useAppStore.getState().updateContextUsed(sid, messageId, used)
       },
       onText: (partPid, delta) => {
-        if (!delta || !useAppStore.getState().streamingMessage[sid]) return
+        if (!delta) return
+        const sm = useAppStore.getState().streamingMessage[sid]
+        if (!sm) return
+        let text = delta
+        if (needsParagraphBreakRef.current.delete(sid)) {
+          const existing = sm.parts.find((part) => part.id === partPid)
+          if (existing?.type === 'text' && existing.text && !/\n[ \t]*\n$/.test(existing.text)) {
+            const trailingNewline = existing.text.endsWith('\n')
+            const leadingNewline = text.startsWith('\n')
+            if (/^\n[ \t]*\n/.test(text) || (trailingNewline && leadingNewline)) {
+              // Already separated by a blank line.
+            } else if (trailingNewline || leadingNewline) {
+              text = '\n' + text
+            } else {
+              text = '\n\n' + text.replace(/^[ \t]+/, '')
+            }
+          }
+        }
         const timing = promptTimingsRef.current.get(sid)
         if (timing && !timing.firstOutput) {
           timing.firstOutput = true
@@ -197,7 +222,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         {
           const isFirstChunk = !timing?.firstVisible
           // First output bypasses timer allocation; subsequent chunks are batched.
-          queueTextDelta(sid, partPid, delta, isFirstChunk)
+          queueTextDelta(sid, partPid, text, isFirstChunk)
         }
       },
       onThinking: (delta) => {
@@ -223,6 +248,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         usePetStore.getState().onWorking()
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
+        markPostToolBreak()
         useAppStore.getState().updateStreamingPart(sid, id, {
           id, type: 'tool', name, args, targetPath, callID: id,
           tool: name, state: { status: status === 'pending' ? 'pending' : 'running' },
@@ -233,6 +259,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         flushPendingText(sid)
         const sm = useAppStore.getState().streamingMessage[sid]
         if (!sm) return
+        markPostToolBreak()
         const previous = sm.parts.find((part) => part.type === 'tool' && part.id === id)
         const update = result as { locations?: unknown; status?: string; content?: Array<{ text?: string; content?: { text?: string } }>; rawOutput?: { output?: string; error?: unknown } | unknown; rawInput?: unknown; title?: string }
         const progress = Array.isArray(update?.content)
@@ -301,6 +328,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     for (const sid of pendingTextDeltasRef.current.keys()) flushPendingText(sid)
     for (const unsubscribe of streamUnsubsRef.current.values()) unsubscribe()
     streamUnsubsRef.current.clear()
+    needsParagraphBreakRef.current.clear()
   }, [flushPendingText])
 
   const session = sessions.find((s) => s.id === activeSessionId)
@@ -821,6 +849,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         }
         if (useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId) store.discardStream(sessionId)
         if (useApprovals.getState()[sessionId]) useApprovals.setState({ [sessionId]: null })
+        needsParagraphBreakRef.current.delete(sessionId)
         promptTimingsRef.current.delete(sessionId)
         turns.delete(sessionId)
       }
