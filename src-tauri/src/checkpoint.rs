@@ -1,5 +1,5 @@
 use std::path::{Component, Path, PathBuf};
-fn target(root: &str, file: &str) -> Result<PathBuf, String> {
+pub(crate) fn target(root: &str, file: &str) -> Result<PathBuf, String> {
     let base = Path::new(root);
     if !base.is_absolute() || file.is_empty() || file.contains(':') {
         return Err("Choose a project folder and a relative file".into());

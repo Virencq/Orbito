@@ -151,13 +151,18 @@ export const MessageItem = memo(function MessageItem({ message, isStreaming = fa
 
             <div className="relative">
               <div className="space-y-4">
-                {(message.info.tokens || contextUsed !== undefined) && firstStack < 0 && (
-                  <StackBlock parts={[]} showUsage isStreaming={isStreaming} tokens={message.info.tokens} contextUsed={contextUsed} />
+                {!isStreaming && message.info.turnStatus === 'interrupted' && (
+                  <div role="status" className="rounded-md border border-amber-500/30 px-3 py-2 text-xs text-text-secondary">
+                    Interrupted · {message.info.turnError || 'Review partial work before resuming.'}
+                  </div>
+                )}
+                {(isStreaming || message.info.turnStatus || message.info.tokens || contextUsed !== undefined) && firstStack < 0 && (
+                  <StackBlock parts={[]} showUsage isStreaming={isStreaming} tokens={message.info.tokens} contextUsed={contextUsed} startedAt={message.info.time.created} completedAt={message.info.time.completed} />
                 )}
                 {blocks.map((block, idx) => {
                   switch (block.type) {
                     case 'stack':
-                      return <StackBlock key={`stack-${idx}`} parts={block.parts} isStreaming={isStreaming} showUsage={idx === firstStack && (!!message.info.tokens || contextUsed !== undefined || block.parts.some(part => part.type === 'tool'))} tokens={idx === firstStack ? message.info.tokens : undefined} contextUsed={idx === firstStack ? contextUsed : undefined} />
+                      return <StackBlock key={`stack-${idx}`} parts={block.parts} isStreaming={isStreaming} showUsage={idx === firstStack && (isStreaming || !!message.info.turnStatus || !!message.info.tokens || contextUsed !== undefined || block.parts.some(part => part.type === 'tool'))} tokens={idx === firstStack ? message.info.tokens : undefined} contextUsed={idx === firstStack ? contextUsed : undefined} startedAt={idx === firstStack ? message.info.time.created : undefined} completedAt={idx === firstStack ? message.info.time.completed : undefined} />
                     case 'text':
                       return <MainTextBlock key={`text-${idx}`} parts={block.parts} isStreaming={isStreaming} isDocument={isDocument} />
                   }

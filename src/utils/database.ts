@@ -172,7 +172,20 @@ export async function getMessages(sessionId: string): Promise<KiloMessage[]> {
   }))
 }
 
-export async function saveMessage(
+// Serialize writes to a message so a slow crash checkpoint can never overwrite
+// its final response. Failures do not poison subsequent writes.
+const messageWrites = new Map<string, Promise<void>>()
+export function saveMessage(
+  id: string, sessionId: string, role: string, parts: MessagePart[], info: Record<string, any> = {}
+): Promise<void> {
+  const previous = messageWrites.get(id) ?? Promise.resolve()
+  const next = previous.catch(() => {}).then(() => writeMessage(id, sessionId, role, parts, info))
+  messageWrites.set(id, next)
+  void next.finally(() => { if (messageWrites.get(id) === next) messageWrites.delete(id) }).catch(() => {})
+  return next
+}
+
+async function writeMessage(
   id: string,
   sessionId: string,
   role: string,
@@ -230,21 +243,12 @@ export async function setSetting(key: string, value: string): Promise<void> {
 }
 
 
-// Save both rows in one SQLite statement before retiring any original history.
-// A failed insert leaves the previous conversation untouched.
+// Native transaction: retire and insert as a single durable replacement.
 export async function saveEditedTurn(sessionId: string, previous: KiloMessage[], user: KiloMessage, answer: KiloMessage) {
-  const d = await getDatabase()
-  const now = Date.now()
-  const rows = [user, answer].flatMap(({ info, parts }) =>
-    [info.id, sessionId, info.role, JSON.stringify(parts), JSON.stringify(info), now])
-  await d.execute(
-    'INSERT INTO messages (id, session_id, role, parts, info, created_at) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)',
-    rows,
-  )
-  try {
-    await deleteMessagesByIds(previous.map((message) => message.info.id))
-  } catch (error) {
-    await deleteMessagesByIds([user.info.id, answer.info.id])
-    throw error
-  }
+  await getDatabase()
+  const rows = [user, answer].map(({ info, parts }) => ({
+    id: info.id, role: info.role, parts: JSON.stringify(parts), info: JSON.stringify(info),
+    createdAt: info.time.created,
+  }))
+  await invoke('replace_edited_turn', { sessionId, previousIds: previous.map(message => message.info.id), rows })
 }

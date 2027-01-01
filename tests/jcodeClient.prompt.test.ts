@@ -773,3 +773,34 @@ it('cancels a looping coordinator once, retaining partial output without replay'
   }
   unsubscribe()
 })
+
+it('reports repeated distinct tool failures once without replaying the prompt', async () => {
+  vi.resetModules()
+  invokeMock.mockReset()
+  let emit: (event: any) => void = () => {}
+  listenMock.mockImplementation(async (_name, callback) => {
+    emit = event => callback({ payload: { sessionId: 'failure-guard', event } })
+    return unlistenMock
+  })
+  invokeMock.mockImplementation(async command => {
+    if (command === 'jcode_read_global_instructions') return { content: '' }
+    if (command !== 'jcode_prompt') return
+    for (let i = 0; i < 4; i++) {
+      const update = (value: object) => emit({ method: 'session/update', params: { sessionId: 'failure-guard', update: value } })
+      update({ sessionUpdate: 'tool_call', toolCallId: String(i), title: 'Dashboard' })
+      update({ sessionUpdate: 'tool_call_update', toolCallId: String(i), status: 'failed', error: 'Unavailable' })
+      update({ sessionUpdate: 'tool_call_update', toolCallId: String(i), status: 'failed', error: 'Unavailable' })
+    }
+    emit({ id: 42, result: { stopReason: 'end_turn' } })
+    return 42
+  })
+  const client = await import('../src/utils/jcodeClient')
+  const onNotice = vi.fn()
+  const unsubscribe = await client.subscribeStream('failure-guard', { onNotice })
+  await expect(client.prompt('failure-guard', 'Read dashboard')).resolves.toMatchObject({ text: '' })
+  expect(onNotice).toHaveBeenCalledOnce()
+  expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ title: 'Repeated tool failure' }))
+  expect(invokeMock.mock.calls.filter(([command]) => command === 'jcode_prompt')).toHaveLength(1)
+  expect(invokeMock).not.toHaveBeenCalledWith('jcode_cancel', expect.anything())
+  unsubscribe()
+})

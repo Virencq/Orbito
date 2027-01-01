@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const execute = vi.fn()
 const select = vi.fn()
+const replace = vi.fn()
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (name: string, args: { select: boolean; query: string; values: unknown[] }) => {
+    if (name === 'replace_edited_turn') return replace(args)
     expect(name).toBe('app_query')
     const run = args.select ? select : execute
     return args.values.length ? run(args.query, args.values) : run(args.query)
@@ -70,14 +72,18 @@ describe('database session identity', () => {
 
 it('leaves the original history intact when the edited pair cannot be saved', async () => {
   const db = await import('../src/utils/database')
-  const message = (id: string) => ({
-    info: { id, sessionID: 'session', role: 'user' as const, time: { created: 1 } }, parts: [],
+  const message = (id: string, role: 'user' | 'assistant' = 'user') => ({
+    info: { id, sessionID: 'session', role, time: { created: 1 } }, parts: [],
   })
-  execute.mockReset().mockRejectedValueOnce(new Error('disk full'))
-  await expect(db.saveEditedTurn('session', [message('original')], message('new'), message('answer')))
+  execute.mockReset()
+  replace.mockReset().mockRejectedValueOnce(new Error('disk full'))
+  await expect(db.saveEditedTurn('session', [message('original')], message('new'), message('answer', 'assistant')))
     .rejects.toThrow('disk full')
-  expect(execute).toHaveBeenCalledOnce()
-  expect(execute.mock.calls[0][0]).toContain('INSERT INTO messages')
+  expect(execute).not.toHaveBeenCalled()
+  expect(replace).toHaveBeenCalledOnce()
+  expect(replace).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session', previousIds: ['original'],
+    rows: [expect.objectContaining({ id: 'new', role: 'user' }), expect.objectContaining({ id: 'answer', role: 'assistant' })],
+  }))
 })
 
 it('restores the original prompt before an assistant-first conversation without executing it', async () => {
@@ -104,4 +110,17 @@ it('round-trips reported per-turn usage through persisted message metadata', asy
   expect(restored[0].info.tokens).toEqual(info.tokens)
   expect(restored[0].info.contextUsed).toBe(900)
   expect(sessionUsage(restored)).toEqual({tokens: info.tokens, partial: false})
+})
+
+it('serializes a slow interrupted checkpoint before the final usage record', async () => {
+  const db = await import('../src/utils/database')
+  let release!: () => void
+  execute.mockReset().mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+  const checkpoint = db.saveMessage('turn', 'chat', 'assistant', [], { turnStatus: 'interrupted' })
+  const final = db.saveMessage('turn', 'chat', 'assistant', [], { turnStatus: 'completed', tokens: { input: 10, output: 2 } })
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1))
+  release()
+  await Promise.all([checkpoint, final])
+  expect(execute).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(execute.mock.calls[1][1][4])).toEqual({ turnStatus: 'completed', tokens: { input: 10, output: 2 } })
 })

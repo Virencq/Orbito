@@ -1,3 +1,5 @@
+import { acquireWorkspace } from '../utils/workspaceLease'
+import type { TokenUsage } from '../utils/tokenUsage'
 import { conflict, history, outcome, policy, recover, useOperations } from '../utils/operations'
 import { lead, prepareConnectors, projectContext, projectInstructions, protect, verify } from '../utils/projectOperations'
 import { getDatabase, setSetting } from '../utils/database'
@@ -74,7 +76,7 @@ function loadTasks(): ScheduledTask[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     const parsed = raw ? JSON.parse(raw) : []
-    const tasks: ScheduledTask[] = Array.isArray(parsed) ? parsed : []
+    const tasks: ScheduledTask[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.tasks) ? parsed.tasks : []
     const normalized = tasks.map((t) => recover(t, Date.now()))
     return normalized
   } catch {
@@ -84,8 +86,9 @@ function loadTasks(): ScheduledTask[] {
 
 function loadOutputs(): Record<string, TaskOutput[]> {
   try {
+    const snapshot = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null')
     const raw = localStorage.getItem(OUTPUT_KEY)
-    const parsed = raw ? JSON.parse(raw) : {}
+    const parsed = snapshot && !Array.isArray(snapshot) ? snapshot.outputs : raw ? JSON.parse(raw) : {}
     return parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
     return {}
@@ -93,16 +96,8 @@ function loadOutputs(): Record<string, TaskOutput[]> {
 }
 
 function save(tasks: ScheduledTask[], outputs: Record<string, TaskOutput[]>) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks))
-  } catch (error) {
-    console.warn('[Orbito] Could not persist scheduled tasks:', error)
-  }
-  try {
-    localStorage.setItem(OUTPUT_KEY, JSON.stringify(outputs))
-  } catch (error) {
-    console.warn('[Orbito] Could not persist task outputs:', error)
-  }
+  // One atomic storage value; legacy split keys remain readable for migration.
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks, outputs }))
 }
 
 function nextRun(task: ScheduledTask, from = Date.now()) {
@@ -143,7 +138,7 @@ function runtimePrompt(task: ScheduledTask, context: string[] = [], instructionF
 async function executeTask(
   task: ScheduledTask,
   controller: AbortController,
-  usage: { tools: number; tokens: number | null },
+  usage: { tools: number; tokens: number | null; actual?: TokenUsage; partial?: string },
   context: string[] = [],
   onApproval?: (request: any, sessionId: string) => void,
 ): Promise<{ content: string; swarmBlocker?: string }> {
@@ -179,6 +174,7 @@ async function executeTask(
       onToolResult: recordToolCall,
       onText: (_partId, delta) => {
         output += delta
+        usage.partial = output
       },
       onSubagent: (update) => reportRunWorker(task.id, session.id, update),
       onNotice: (notice) => {
@@ -189,12 +185,15 @@ async function executeTask(
 
     const result = await JCode.prompt(session.id, runtimePrompt(task, context, projectInstructions), {
       signal: controller.signal,
+      guardNarration: true,
       workspaceDir: task.workspaceDir,
       workspaceRoots: task.agentRuntime?.workspaceRoots,
       permissionMode: task.agentRuntime?.permissionMode,
       permissionRules: task.agentRuntime?.permissionRules,
       executionMode: task.swarmMode ?? 'automatic',
     })
+    usage.actual = result.tokens
+    usage.partial = output || result.text
     controller.signal.throwIfAborted()
     // A premature coordinator end is a review blocker, not a retryable error.
     // Preserve its streamed report even if late workers have since gone idle.
@@ -520,11 +519,19 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         })
         return
       }
+      const releaseWorkspace = acquireWorkspace('scheduled', [current.workspaceDir ?? '', ...(current.agentRuntime?.workspaceRoots ?? []).map(root => root.path)], () => {
+        const run = useRunRosters.getState()[id]
+        return !!run && unfinishedWorkerCount(run.workers) > 0 && activeProjectRunSessions.has(id)
+      })
+      if (!releaseWorkspace) {
+        set({ error: 'Workspace busy with a foreground prompt. Due work will retry on the next tick.' })
+        return
+      }
       set({ error: null })
       active.set(id, current)
       const controller = new AbortController()
       controllers.set(id, controller)
-      const usage = { tools: 0, tokens: null as number | null }
+      const usage: { tools: number; tokens: number | null; actual?: TokenUsage; partial?: string } = { tools: 0, tokens: null }
       const timer = setTimeout(
         () => controller.abort(new Error('Time budget exceeded')),
         policy(current.projectId).minutes * 60000,
@@ -746,7 +753,7 @@ export const useTaskStore = create<TaskState>()((set, get) => {
         tasks = get().tasks.map((task) => {
           if (task.id !== id) return task
           const message = String(controller.signal.aborted ? controller.signal.reason : error)
-          report = message
+          report = [usage.partial, message].filter(Boolean).join('\n\n')
           task = { ...task, pendingToolApproval: undefined, failures: (task.failures ?? 0) + 1 }
           if (controller.signal.aborted)
             return {
@@ -793,15 +800,20 @@ export const useTaskStore = create<TaskState>()((set, get) => {
             nextRunAt: task.schedule.kind === 'once' ? null : nextRun(task, finished),
           }
         })
-        persist(tasks, get().outputs)
+        const outputs = usage.partial ? {
+          ...get().outputs,
+          [id]: [{ timestamp: new Date(finished).toISOString(), content: 'Interrupted or failed run — partial output:\n' + report }, ...(get().outputs[id] || [])].slice(0, 20),
+        } : get().outputs
+        persist(tasks, outputs)
       } finally {
+        releaseWorkspace()
         clearTimeout(timer)
         controllers.delete(id)
         active.delete(id)
         const task = get().tasks.find((t) => t.id === id)
         if (task) {
           if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)
-            void history(task, report, Date.now() - started, usage.tools, usage.tokens).catch((e) =>
+            void history(task, report + '\n\nNative usage: input ' + (usage.actual?.input ?? 'unavailable') + ', output ' + (usage.actual?.output ?? 'unavailable') + '.', Date.now() - started, usage.tools, usage.tokens).catch((e) =>
               set({ error: String(e) }),
             )
           if (

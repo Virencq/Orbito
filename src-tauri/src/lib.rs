@@ -268,6 +268,7 @@ pub fn run() {
             claude_import::copy_claude_skill,
             skill_installer::extract_skill_zip,
             database::app_query,
+            database::replace_edited_turn,
             voice_api::voice_api_key_status,
             voice_api::voice_api_key_set,
             voice_api::voice_api_key_delete,

@@ -9,9 +9,23 @@ pub fn start_clock(app: tauri::AppHandle) {
     });
 }
 
+fn authorize_checkpoint(app: &tauri::AppHandle, root: &str, file: &str) -> Result<String, String> {
+    let canonical = crate::commands::scoped_path(app, root, false)?;
+    if !canonical.is_dir() { return Err("Choose a project folder".into()); }
+    let canonical_text = canonical.to_str().ok_or("Invalid project folder path")?;
+    let target = crate::checkpoint::target(canonical_text, file)?;
+    if !target.starts_with(&canonical) || !crate::commands::scope_allows(app, &target) {
+        return Err("Checkpoint file outside approved project scope".into());
+    }
+    Ok(canonical_text.to_owned())
+}
+
 #[tauri::command]
-pub async fn project_text(root: String, file: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoint::project_text(root, file))
+pub async fn project_text(app: tauri::AppHandle, root: String, file: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = authorize_checkpoint(&app, &root, &file)?;
+        crate::checkpoint::project_text(root, file)
+    })
         .await
         .map_err(|e| format!("Project text task failed: {e}"))?
 }
@@ -25,6 +39,7 @@ pub async fn restore_project_text(
     content: String,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let root = authorize_checkpoint(&app, &root, &file)?;
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
         let approved = app
             .dialog()
@@ -35,6 +50,7 @@ pub async fn restore_project_text(
         if !approved {
             return Err("Restore cancelled".into());
         }
+        let root = authorize_checkpoint(&app, &root, &file)?;
         crate::checkpoint::restore_project_text(
             root,
             file,

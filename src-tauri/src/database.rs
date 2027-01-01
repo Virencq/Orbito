@@ -85,9 +85,87 @@ pub async fn app_query(
     Ok(Value::Array(output))
 }
 
+
+// A replacement turn and retirement of the old branch are one transaction.
+// All IDs are scoped to the conversation; arbitrary SQL never crosses IPC.
+#[tauri::command]
+pub async fn replace_edited_turn(
+    state: tauri::State<'_, tauri_plugin_sql::DbInstances>,
+    session_id: String,
+    previous_ids: Vec<String>,
+    rows: Vec<EditedMessage>,
+) -> Result<(), String> {
+    let pool = state.0.read().await.get("sqlite:snotra.db")
+        .map(|tauri_plugin_sql::DbPool::Sqlite(pool)| pool.clone())
+        .ok_or("Application database unavailable")?;
+    replace_edited_turn_in_pool(&pool, session_id, previous_ids, rows).await
+}
+
+async fn replace_edited_turn_in_pool(
+    pool: &sqlx::SqlitePool,
+    session_id: String,
+    previous_ids: Vec<String>,
+    rows: Vec<EditedMessage>,
+) -> Result<(), String> {
+    if rows.len() != 2 || rows[0].role != "user" || rows[1].role != "assistant"
+        || rows[0].id == rows[1].id || previous_ids.is_empty()
+        || rows.iter().any(|row| previous_ids.contains(&row.id)) {
+        return Err("Invalid edited turn".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    for id in previous_ids {
+        let result = sqlx::query("DELETE FROM messages WHERE session_id = ? AND id = ?")
+            .bind(&session_id).bind(id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        if result.rows_affected() != 1 { return Err("Original conversation changed; edit not saved".into()); }
+    }
+    for row in rows {
+        sqlx::query("INSERT INTO messages (id, session_id, role, parts, info, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(row.id).bind(&session_id).bind(row.role).bind(row.parts)
+            .bind(row.info).bind(row.created_at).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditedMessage {
+    id: String,
+    role: String,
+    parts: String,
+    info: String,
+    created_at: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn edited_turn_is_atomic_and_session_scoped() {
+        tauri::async_runtime::block_on(async {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+                .connect("sqlite::memory:").await.unwrap();
+            sqlx::query("CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, parts TEXT, info TEXT, created_at INTEGER)")
+                .execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO messages VALUES ('old','chat','user','[]','{}',1), ('other','another','assistant','[]','{}',1)")
+                .execute(&pool).await.unwrap();
+            let row = |id: &str, role: &str| EditedMessage {
+                id: id.into(), role: role.into(), parts: "[]".into(), info: "{}".into(), created_at: 2,
+            };
+            // Second insert conflicts; deletion and first insert must roll back.
+            assert!(replace_edited_turn_in_pool(&pool, "chat".into(), vec!["old".into()],
+                vec![row("new", "user"), row("other", "assistant")]).await.is_err());
+            let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM messages ORDER BY id").fetch_all(&pool).await.unwrap();
+            assert_eq!(ids, vec!["old".to_string(), "other".to_string()]);
+            // No cross-session deletions.
+            assert!(replace_edited_turn_in_pool(&pool, "chat".into(), vec!["other".into()],
+                vec![row("new", "user"), row("answer", "assistant")]).await.is_err());
+            replace_edited_turn_in_pool(&pool, "chat".into(), vec!["old".into()],
+                vec![row("new", "user"), row("answer", "assistant")]).await.unwrap();
+            let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM messages ORDER BY id").fetch_all(&pool).await.unwrap();
+            assert_eq!(ids, vec!["answer".to_string(), "new".to_string(), "other".to_string()]);
+        });
+    }
+
     #[test]
     fn only_known_bound_shapes() {
         assert!(approved(

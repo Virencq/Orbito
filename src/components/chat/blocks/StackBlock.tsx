@@ -11,6 +11,8 @@ interface StackBlockProps {
   tokens?: TokenUsage
   contextUsed?: number
   showUsage?: boolean
+  startedAt?: number
+  completedAt?: number
 }
 
 // Collapse only adjacent, identical wait failures. Preserve each raw ACP call
@@ -29,7 +31,7 @@ function activityRows(parts: MessagePart[]) {
   return rows
 }
 
-export function StackBlock({ parts, isStreaming, tokens, contextUsed, showUsage = false }: StackBlockProps) {
+export function StackBlock({ parts, isStreaming, tokens, contextUsed, showUsage = false, startedAt, completedAt }: StackBlockProps) {
   const [view, setView] = useState<'closed' | 'all' | 'errors'>('closed')
   const expanded = view !== 'closed'
   const [elapsed, setElapsed] = useState(0)
@@ -45,10 +47,12 @@ export function StackBlock({ parts, isStreaming, tokens, contextUsed, showUsage 
       setElapsed(0)
       return
     }
-    const start = Date.now()
-    const interval = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 1000)
+    const start = startedAt || Date.now()
+    const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)))
+    tick()
+    const interval = setInterval(tick, 1000)
     return () => clearInterval(interval)
-  }, [isStreaming])
+  }, [isStreaming, startedAt])
 
   const handleToggle = () => setView(expanded ? 'closed' : 'all')
 
@@ -99,7 +103,7 @@ export function StackBlock({ parts, isStreaming, tokens, contextUsed, showUsage 
           <ChevronDown size={14} className={`transition-transform ${expanded ? '' : '-rotate-90'}`} />
           <span className="font-medium">Activity</span>
           <span className="tabular-nums">{toolCount} {toolCount === 1 ? 'call' : 'calls'}</span>
-          {isStreaming && <span className="tabular-nums">{elapsed}s</span>}
+          {(isStreaming || (startedAt && completedAt)) && <span className="tabular-nums">{isStreaming ? elapsed : Math.max(0, Math.floor((completedAt! - startedAt!) / 1000))}s</span>}
           {showUsage && <UsageCounters tokens={tokens} contextUsed={contextUsed} isStreaming={isStreaming} />}
           {isStreaming && hasRunningTool && (
             <span className="flex items-center gap-1 text-[var(--color-accent)]">

@@ -113,7 +113,7 @@ interface AppState {
   setChatError: (id: string, error: string | null) => void
   discardStream: (sessionId: string) => void
   updateContextUsed: (sessionId: string, messageId: string, used: number) => void
-  finishStreaming: (sessionId: string, tokens?: MessageInfo['tokens']) => void
+  finishStreaming: (sessionId: string, tokens?: MessageInfo['tokens'], reason?: string) => void
   commitStreamingMessage: (sessionId: string, message: KiloMessage) => Promise<boolean>
 
   // Actions - Provider
@@ -494,7 +494,7 @@ export const useAppStore = create<AppState>()(
         transientSet((state) => ({
           streamingMessage: {
             ...state.streamingMessage,
-            [sessionId]: { messageID, parts: [], isStreaming: true, edit },
+            [sessionId]: { messageID, parts: [], isStreaming: true, edit, info: { id: messageID, sessionID: sessionId, role: "assistant", time: { created: Date.now() } } },
           },
         }))
       },
@@ -584,7 +584,7 @@ export const useAppStore = create<AppState>()(
         })
       },
 
-      finishStreaming: (sessionId, tokens) => {
+      finishStreaming: (sessionId, tokens, reason) => {
         const state = get()
         const streaming = state.streamingMessage[sessionId]
         if (!streaming) return
@@ -597,7 +597,7 @@ export const useAppStore = create<AppState>()(
         }
 
         const newMessage: KiloMessage = {
-          info: { ...info, ...(tokens && { tokens }), ...(streaming.contextUsed !== undefined && { contextUsed: streaming.contextUsed }) },
+          info: { ...info, turnStatus: "interrupted", turnError: reason || "Cancellation requested; external actions may already have occurred.", time: { ...info.time, completed: Date.now() }, ...(tokens && { tokens }), ...(streaming.contextUsed !== undefined && { contextUsed: streaming.contextUsed }) },
           parts: streaming.parts,
         }
 
@@ -617,7 +617,10 @@ export const useAppStore = create<AppState>()(
           newMessage.info.role,
           newMessage.parts,
           newMessage.info as unknown as Record<string, unknown>,
-        ).catch(console.warn)
+        ).catch((error) => {
+          console.warn('[appStore] partial response save failed:', error)
+          get().setChatError(sessionId, 'Partial response could not be saved. Copy it before closing this chat.')
+        })
       },
 
       commitStreamingMessage: (sessionId, message) => {

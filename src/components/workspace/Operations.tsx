@@ -173,6 +173,12 @@ export default function Operations({
     }
   }, [query, tab])
   const selected = filtered.slice().sort((a, b) => (b.lastRunAt ?? b.createdAt) - (a.lastRunAt ?? a.createdAt))
+  const inboxGroups = [
+    { title: 'Running', tasks: selected.filter(t => t.lastStatus === 'running') },
+    { title: 'Needs you', tasks: attention },
+    { title: 'Queued or paused', tasks: selected.filter(t => !attention.includes(t) && t.lastStatus !== 'running' && t.lastStatus !== 'completed') },
+    { title: 'Done', tasks: selected.filter(t => t.lastStatus === 'completed') },
+  ]
   const due = filtered.filter((t) => t.enabled && t.nextRunAt).sort((a, b) => a.nextRunAt! - b.nextRunAt!)[0]
   const change = (key: string, values: unknown) => ops.configure(id, { [key]: values })
   const brief = [
@@ -249,9 +255,11 @@ export default function Operations({
                 {ops.briefing.priorities.join(' · ')}
               </article>
             )}
-            <h3>Needs attention</h3>
-            {!attention.length && <p>No outstanding requests.</p>}
-            {[...attention, ...selected.filter((t) => !attention.includes(t))].map((t) => (
+            {inboxGroups.map(group => (
+              <section key={group.title}>
+                <h3>{group.title}</h3>
+                {!group.tasks.length && <p>{group.title === 'Needs you' ? 'No outstanding requests.' : 'None'}</p>}
+                {group.tasks.map(t => (
               <article key={t.id}>
                 <strong>{t.name}</strong> · {t.lastStatus.replace(/_/g, ' ')} ·{' '}
                 {t.agentRuntime?.agentName ?? 'Coordinator'}
@@ -309,6 +317,8 @@ export default function Operations({
                   </>
                 )}
               </article>
+                ))}
+              </section>
             ))}
             <button
               onClick={() =>

@@ -21,3 +21,11 @@ it('retains the first user request and recent turns when history exceeds the bud
   expect(value).toContain('older turns were omitted')
   expect(value.length).toBeLessThan(50000)
 })
+
+it('labels interrupted output as historical and requires review', () => {
+  const previous = message('assistant', 'Partial answer')
+  previous.info.turnStatus = 'interrupted'
+  const result = withRestoredChatHistory([previous], 'resume')
+  expect(result).toContain('Interrupted turn; review actions before retrying.')
+  expect(result).toContain('Only act on the current request.')
+})

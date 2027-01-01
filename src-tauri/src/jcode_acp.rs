@@ -15,7 +15,9 @@ pub(crate) struct SessionProcess {
     next_request_id: AtomicU64,
     permission_requests: Arc<Mutex<HashMap<String, (Value, Value)>>>,
     close_ack: CloseAck,
+    cancel_ack: CancelAck,
 }
+type CancelAck = Arc<Mutex<Option<(u64, mpsc::Sender<bool>)>>>;
 type CloseAck = Arc<Mutex<Option<(u64, mpsc::Sender<()>)>>>;
 pub struct JCodeState(pub Arc<Mutex<HashMap<String, SessionProcess>>>);
 
@@ -76,9 +78,20 @@ impl Drop for ChildKillGuard {
 }
 
 fn spawn_stdout_reader(stdout: ChildStdout) -> mpsc::Receiver<Result<String, String>> {
-    let (tx, rx) = mpsc::channel();
+    // Backpressure prevents a noisy child from growing an unbounded queue.
+    let (tx, rx) = mpsc::sync_channel(16);
     thread::spawn(move || {
-        for line in BufReader::with_capacity(64 * 1024, stdout).lines() {
+        let mut reader = BufReader::with_capacity(64 * 1024, stdout);
+        loop {
+            // Limit a single JSON-RPC line before allocating arbitrarily large buffers.
+            let mut bytes = Vec::new();
+            let result = (&mut reader).take(16 * 1024 * 1024 + 1).read_until(b'\n', &mut bytes);
+            let line = match result {
+                Ok(0) => break,
+                Ok(_) if bytes.len() > 16 * 1024 * 1024 => Err(std::io::Error::other("ACP event exceeds 16 MiB")),
+                Ok(_) => String::from_utf8(bytes).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+                Err(error) => Err(error),
+            };
             match line {
                 Ok(line) => {
                     if tx.send(Ok(line)).is_err() {
@@ -275,6 +288,7 @@ fn start_reader(
     permission_requests: Arc<Mutex<HashMap<String, (Value, Value)>>>,
     sessions: Arc<Mutex<HashMap<String, SessionProcess>>>,
     close_ack: CloseAck,
+    cancel_ack: CancelAck,
     diagnostics: Arc<StderrDiagnostics>,
 ) {
     thread::spawn(move || {
@@ -285,6 +299,13 @@ fn start_reader(
             let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
             let method = value.get("method").and_then(Value::as_str);
             if method.is_none() && (value.get("result").is_some() || value.get("error").is_some()) {
+                if let Ok(mut pending) = cancel_ack.lock() {
+                    if pending.as_ref().is_some_and(|(id, _)| value.get("id").and_then(Value::as_u64) == Some(*id)) {
+                        if let Some((_, ack)) = pending.take() {
+                            let _ = ack.send(value.get("error").is_none() && value.get("result").is_some());
+                        }
+                    }
+                }
                 if let Ok(mut pending) = close_ack.lock() {
                     if pending.as_ref().is_some_and(|(id, _)| value.get("id").and_then(Value::as_u64) == Some(*id)) {
                         if let Some((_, ack)) = pending.take() { let _ = ack.send(()); }
@@ -321,6 +342,9 @@ fn start_reader(
         } else {
             "JCode ACP session closed".to_string()
         };
+        if let Ok(mut pending) = cancel_ack.lock() {
+            if let Some((_, ack)) = pending.take() { let _ = ack.send(false); }
+        }
         // The process may exit before responding to session/close.
         if let Ok(mut pending) = close_ack.lock() {
             if let Some((_, ack)) = pending.take() { let _ = ack.send(()); }
@@ -390,6 +414,7 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
     let child = child_guard.0.take().ok_or("JCode ACP process unavailable")?;
     let permission_requests = Arc::new(Mutex::new(HashMap::new()));
     let close_ack: CloseAck = Arc::default();
+    let cancel_ack: CancelAck = Arc::default();
     let process = SessionProcess {
         agent_capability_names: capability_names.iter().map(|name| (*name).to_owned()).collect(),
         child,
@@ -398,6 +423,7 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
         next_request_id: AtomicU64::new(100),
         permission_requests: permission_requests.clone(),
         close_ack: close_ack.clone(),
+        cancel_ack: cancel_ack.clone(),
     };
     let displaced = sessions.insert(session_id.clone(), process);
     drop(sessions);
@@ -405,7 +431,7 @@ fn start_session_blocking(app: AppHandle, state: Arc<Mutex<HashMap<String, Sessi
         let _ = previous.child.kill();
         let _ = previous.child.wait();
     }
-    start_reader(app, session_id.clone(), response_rx, permission_requests, state.clone(), close_ack, diagnostics);
+    start_reader(app, session_id.clone(), response_rx, permission_requests, state.clone(), close_ack, cancel_ack, diagnostics);
     Ok(session_id)
 }
 
@@ -525,14 +551,29 @@ pub fn jcode_permission_response(
 }
 
 #[tauri::command]
-pub fn jcode_cancel(state: State<'_, JCodeState>, session_id: String) -> Result<(), String> {
-    let sessions = state.0.lock().map_err(|e| e.to_string())?;
-    let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
-    let request_id = session.next_request_id.fetch_add(1, Ordering::Relaxed);
-    let stdin = session.stdin.clone();
-    let params = json!({"sessionId": session.session_id});
-    drop(sessions);
-    send_rpc(&stdin, request_id, "session/cancel", params)
+pub async fn jcode_cancel(state: State<'_, JCodeState>, session_id: String) -> Result<bool, String> {
+    let sessions = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = mpsc::channel();
+        let (request_id, stdin, params, pending) = {
+            let sessions = sessions.lock().map_err(|e| e.to_string())?;
+            let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
+            let id = session.next_request_id.fetch_add(1, Ordering::Relaxed);
+            let pending = session.cancel_ack.clone();
+            {
+                let mut slot = pending.lock().map_err(|e| e.to_string())?;
+                if slot.is_some() { return Err("Cancellation is already pending".into()); }
+                *slot = Some((id, tx));
+            }
+            (id, session.stdin.clone(), json!({"sessionId": session.session_id}), pending)
+        };
+        let sent = send_rpc(&stdin, request_id, "session/cancel", params);
+        let acknowledged = sent.is_ok() && rx.recv_timeout(Duration::from_millis(1500)).unwrap_or(false);
+        if let Ok(mut slot) = pending.lock() {
+            if slot.as_ref().is_some_and(|(id, _)| *id == request_id) { *slot = None; }
+        }
+        sent.map(|_| acknowledged)
+    }).await.map_err(|e| format!("JCode cancel task failed: {e}"))?
 }
 
 #[tauri::command]

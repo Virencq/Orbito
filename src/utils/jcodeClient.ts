@@ -536,6 +536,10 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
   let missingSwarmAwait = false
   const narration = options.guardNarration ? narrationGuard() : undefined
   const startedTools = new Set<string>()
+  const toolFailures = new Map<string, string>()
+  const failureCalls = new Set<string>()
+  let lastFailure = ''
+  let consecutiveFailures = 0
   const failedStatuses = new Set(['failed', 'denied', 'rejected', 'cancelled', 'canceled', 'error'])
   const spawnCalls = new Map<string, { spawn: boolean; status?: string; coordinator: boolean }>()
   const observedWorkers = new Set<string>()
@@ -612,6 +616,34 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
           const previous = spawnCalls.get(id)
           const names = [update.toolName, update.name, update.title].map(value => String(value ?? '').trim().toLowerCase())
           const args = update.rawInput ?? update.arguments ?? update.args
+          // Diagnose repeated terminal failures by distinct native call IDs.
+          // Do not poll or launch another model; do not auto-retry a failed tool.
+          const toolName = names.find(Boolean)
+          if (rawId != null && toolName) toolFailures.set(id, toolName)
+          const failureName = toolFailures.get(id)
+          const terminal = String(update.status ?? '').toLowerCase()
+          if (rawId != null && failureName && !failureCalls.has(id) &&
+              (failedStatuses.has(terminal) || terminal === 'completed' || terminal === 'success')) {
+            failureCalls.add(id)
+            if (failedStatuses.has(terminal)) {
+              const detail = String(update.error?.message ?? update.error ?? update.rawOutput?.error ?? '').slice(0, 250)
+              const signature = failureName + ':' + detail
+              consecutiveFailures = signature === lastFailure ? consecutiveFailures + 1 : 1
+              lastFailure = signature
+              if (consecutiveFailures === 3) {
+                const notice = {
+                  title: 'Repeated tool failure',
+                  description: 'Three consecutive failures from the same tool. Review its error and use Stop if there is no progress. Do not repeat potentially side-effecting actions.',
+                  severity: 'warning',
+                }
+                reportNativeNotice(sessionId, notice)
+                for (const handlers of streamHandlers.get(sessionId) ?? []) handlers.onNotice?.(notice)
+              }
+            } else {
+              consecutiveFailures = 0
+              lastFailure = ''
+            }
+          }
           const action = typeof args?.action === 'string' ? args.action.trim().toLowerCase() : ''
           const namedSpawn = names.some(name => /(?:^|[._ -])(?:spawn_agent|delegate_\w+)(?:$|[._ -])/.test(name))
           const coordinator = names.some(name => name === 'swarm' || name.endsWith('__swarm') || name === 'coordinating agents') || Boolean(previous?.coordinator)
@@ -733,19 +765,20 @@ async function dispatchPrompt(sessionId: string, finalPrompt: string, options: J
 }
 
 export async function abortSession(sessionId: string) {
-  await invoke('jcode_cancel', { sessionId });
+  return invoke<boolean>('jcode_cancel', { sessionId });
 }
 
 // One native cancellation/close sequence per interrupted ACP process.
-const stoppingSessions = new Map<string, Promise<void>>()
-export function stopSession(sessionId: string): Promise<void> {
+const stoppingSessions = new Map<string, Promise<boolean>>()
+export const isSessionStopping = (sessionId: string) => stoppingSessions.has(sessionId) || closingSessions.has(sessionId)
+export function stopSession(sessionId: string): Promise<boolean> {
   const existing = stoppingSessions.get(sessionId)
   if (existing) return existing
   let timer: ReturnType<typeof setTimeout> | undefined
-  const grace = new Promise<void>((resolve) => { timer = setTimeout(resolve, 2000) })
-  const operation = Promise.race([abortSession(sessionId).catch(() => {}), grace])
+  const grace = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 2000) })
+  const operation = Promise.race([abortSession(sessionId).catch(() => false), grace])
     .finally(() => { if (timer !== undefined) clearTimeout(timer) })
-    .then(() => deleteSession(sessionId))
+    .then(async acknowledged => { await deleteSession(sessionId); return acknowledged === true })
     .finally(() => stoppingSessions.delete(sessionId))
   stoppingSessions.set(sessionId, operation)
   return operation

@@ -54,7 +54,7 @@ fn ordinary_windows_alias(target: &std::path::Path) -> Option<std::path::PathBuf
     (alias.canonicalize().ok().as_deref() == Some(target)).then_some(alias)
 }
 
-fn scope_allows(app: &tauri::AppHandle, target: &std::path::Path) -> bool {
+pub(crate) fn scope_allows(app: &tauri::AppHandle, target: &std::path::Path) -> bool {
     use tauri_plugin_fs::FsExt;
     use tauri::Manager;
     let scope = app.fs_scope();
@@ -72,7 +72,7 @@ fn scope_allows(app: &tauri::AppHandle, target: &std::path::Path) -> bool {
 // Dialog selections are granted by the native fs plugin. A previously
 // remembered canonical folder is valid across restarts. New folder grants
 // require a native decision, never a WebView-supplied root.
-fn scoped_path(app: &tauri::AppHandle, path: &str, write: bool) -> Result<std::path::PathBuf, String> {
+pub(crate) fn scoped_path(app: &tauri::AppHandle, path: &str, write: bool) -> Result<std::path::PathBuf, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
     use tauri_plugin_fs::FsExt;
     use tauri::Manager;

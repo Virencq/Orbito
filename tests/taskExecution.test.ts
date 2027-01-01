@@ -186,3 +186,18 @@ it('preserves unverified delegation output and pauses before retrying', async ()
   await store().tick()
   expect(jc.prompt).toHaveBeenCalledTimes(1)
 })
+
+it('retains a failed scheduled run partial response in the atomic task snapshot', async () => {
+  useTaskStore.setState({ tasks: [run('partial-output', '/separate-test-project')] })
+  vi.mocked(jc.subscribeStream).mockImplementationOnce(async (_root, handlers) => {
+    handlers.onText?.('text', 'Verified one supplier.')
+    return () => {}
+  })
+  vi.mocked(jc.prompt).mockResolvedValueOnce({ text: '', error: 'Connection lost' })
+  await store().triggerRun('partial-output')
+  expect(store().outputs['partial-output'][0].content).toContain('Verified one supplier.')
+  expect(store().outputs['partial-output'][0].content).toContain('Connection lost')
+  const snapshot = JSON.parse(localStorage.getItem('cowork-scheduled-tasks-v1')!)
+  expect(snapshot.tasks).toHaveLength(1)
+  expect(snapshot.outputs['partial-output'][0].content).toContain('Verified one supplier.')
+})

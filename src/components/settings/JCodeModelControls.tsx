@@ -80,7 +80,7 @@ export function JCodeModelControls({ compact = false }: JCodeModelControlsProps)
     try {
       const next = await setModelEffort(provider.trim(), model.trim(), effort)
       setCatalog(next)
-      setMessage(effort ? 'Reasoning effort saved for this model.' : 'Model-specific effort override cleared; JCode defaults apply.')
+      setMessage(effort ? 'Reasoning effort saved for new sessions using this model; live sessions may retain their previous settings.' : 'Model-specific effort override cleared for new sessions; live sessions may retain their previous settings.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
@@ -150,7 +150,7 @@ export function JCodeModelControls({ compact = false }: JCodeModelControlsProps)
               {!compact && <span className="mt-1 block text-[10px] text-text-tertiary">JCode supports low, medium and high per-model effort overrides.</span>}
             </label>
           </div>
-          {!compact && currentModel && <div className="mt-3 text-[11px] text-text-tertiary">Active default: <span className="font-mono font-semibold text-text-secondary">{currentModel}</span>{currentEffort ? <span> · effort {currentEffort}</span> : null}</div>}
+          {!compact && currentModel && <div className="mt-3 text-[11px] text-text-tertiary">New-session default: <span className="font-mono font-semibold text-text-secondary">{currentModel}</span>{currentEffort ? <span> · effort {currentEffort}</span> : null}</div>}
           {!compact && catalog.swarmModel && <div className="mt-1 text-[11px] text-text-tertiary">
             Configured swarm model: <span className="font-mono text-text-secondary">{catalog.swarmModel}</span>. JCode owns worker model selection; session overrides may differ.
           </div>}

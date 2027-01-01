@@ -83,6 +83,8 @@ export interface MessageInfo {
   time: { created: number; completed?: number }
   cost?: number
   tokens?: { input?: number; output?: number }
+  turnStatus?: "completed" | "interrupted"
+  turnError?: string
   /** Last native context snapshot, not actual turn usage. */
   contextUsed?: number
 }

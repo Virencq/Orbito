@@ -19,6 +19,9 @@ interface MessageListProps {
 
 export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = false }: MessageListProps) {
   const [repairOpen, setRepairOpen] = useState(false)
+  const [page, setPage] = useState({ sessionId, limit: 80 })
+  const pageLimit = page.sessionId === sessionId ? page.limit : 80
+  const prependAnchor = useRef<{ height: number; top: number } | null>(null)
   const [repairText, setRepairText] = useState('')
   const [repairError, setRepairError] = useState('')
   const [repairBusy, setRepairBusy] = useState(false)
@@ -70,7 +73,7 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
     const result: KiloMessage[] = []
     for (const msg of messages) {
       const last = result[result.length - 1]
-      if (last && !last.info.tokens && last.info.contextUsed === undefined && !msg.info.tokens && msg.info.contextUsed === undefined && last.info.role === 'assistant' && msg.info.role === 'assistant') {
+      if (last && !last.info.turnStatus && !msg.info.turnStatus && !last.info.tokens && last.info.contextUsed === undefined && !msg.info.tokens && msg.info.contextUsed === undefined && last.info.role === 'assistant' && msg.info.role === 'assistant') {
         result[result.length - 1] = {
           ...last,
           parts: [...last.parts, ...msg.parts],
@@ -94,13 +97,29 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
 
   // Keep the completed tree stable while the last bubble streams.
   const tail = history[history.length - 1]
-  const stableRows = useMemo(() => history.slice(0, -1).map((message) => (
+  // Mount only recent rows; the complete saved history remains available to
+  // editing, search, context restoration and session usage accounting.
+  const hiddenCount = Math.max(0, history.length - pageLimit)
+  const showOlder = () => {
+    const element = scrollRef.current
+    if (element) prependAnchor.current = { height: element.scrollHeight, top: element.scrollTop }
+    setPage({ sessionId, limit: pageLimit + 80 })
+  }
+  useLayoutEffect(() => {
+    const element = scrollRef.current
+    const anchor = prependAnchor.current
+    if (element && anchor) {
+      element.scrollTop = anchor.top + element.scrollHeight - anchor.height
+      prependAnchor.current = null
+    }
+  }, [pageLimit])
+  const stableRows = useMemo(() => history.slice(hiddenCount, -1).map((message) => (
     <MessageItem key={message.info.id} message={message} onEdit={onEdit} onDelete={onDelete} />
-  )), [history, onEdit, onDelete])
+  )), [history, hiddenCount, onEdit, onDelete])
   const live: KiloMessage | undefined = streamingMessage?.isStreaming && (streamingMessage.parts.length || streamingMessage.contextUsed !== undefined)
-    ? { info: { id: streamingMessage.messageID, sessionID: sessionId, role: 'assistant', time: { created: 0 } }, parts: streamingMessage.parts }
+    ? { info: { id: streamingMessage.messageID, sessionID: sessionId, role: 'assistant', time: { created: streamingMessage.info?.time.created ?? 0 } }, parts: streamingMessage.parts }
     : undefined
-  const merge = !!live && streamingMessage?.contextUsed === undefined && !tail?.info.tokens && tail?.info.contextUsed === undefined && tail?.info.role === 'assistant'
+  const merge = !!live && streamingMessage?.contextUsed === undefined && !tail?.info.turnStatus && !tail?.info.tokens && tail?.info.contextUsed === undefined && tail?.info.role === 'assistant'
   const last = merge ? { ...tail, parts: [...tail.parts, ...live.parts] } : live ?? tail
 
   const groupedMessageCount = history.length + (live && !merge ? 1 : 0)
@@ -198,6 +217,11 @@ export function MessageList({ sessionId, onEdit, onDelete, canRestorePrompt = fa
               </form>}
             </div>
           )}
+          {hiddenCount > 0 && <div className="py-3 text-center">
+            <button type="button" onClick={showOlder} className="rounded-md border border-border px-3 py-1 text-xs text-text-secondary hover:text-text">
+              Load older messages ({hiddenCount})
+            </button>
+          </div>}
           <SessionUsage.Provider value={usage}>
           {stableRows}
           {live && !merge && tail && <MessageItem key={tail.info.id} message={tail} onEdit={onEdit} onDelete={onDelete} />}

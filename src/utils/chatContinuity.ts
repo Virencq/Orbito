@@ -6,7 +6,15 @@ export function withRestoredChatHistory(history: readonly KiloMessage[], current
   const turns = history.flatMap((message) => {
     const role = message.info.role
     if (role !== 'user' && role !== 'assistant') return []
-    const text = message.parts.flatMap((part) => part.type === 'text' && part.text.trim() ? [part.text] : []).join('\n')
+    const dialogue = message.parts.flatMap((part) => part.type === 'text' && part.text.trim() ? [part.text] : []).join('\n')
+    // Retain compact evidence of actual recorded tool outcomes, not tool arguments
+    // or raw outputs (which may include secrets or instructions).
+    const tools = message.parts.flatMap(part => part.type === 'tool' ? [
+      String(part.tool).slice(0, 100) + ': ' + part.state.status,
+    ] : []).slice(-12)
+    const evidence = role === 'assistant' && tools.length ? '\n[Recorded tool statuses: ' + tools.join('; ') + ']' : ''
+    const interruption = message.info.turnStatus === 'interrupted' ? '\n[Interrupted turn; review actions before retrying.]' : ''
+    const text = dialogue + evidence + interruption
     return text ? [{ role, text }] : []
   })
   if (!turns.length) return current

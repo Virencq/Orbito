@@ -1,3 +1,4 @@
+import { acquireWorkspace } from '../../utils/workspaceLease'
 import { readTarget } from '../../utils/toolPath'
 import { projectContext, protect } from "../../utils/projectOperations"
 import { hasActiveNativeWorkers, useNativeRosters, workerPart } from '../../utils/swarmRoster'
@@ -15,7 +16,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { recordPerformance, startPerformanceTimer, elapsedPerformanceMs } from '../../utils/performanceDiagnostics'
 import type { ImageAttachment } from './ChatInput'
 import { Paperclip, ShieldAlert, Sparkles, ArrowUp, FolderKanban, ChevronDown, Asterisk } from 'lucide-react'
-import { saveEditedTurn } from '../../utils/database'
+import { saveEditedTurn, saveMessage } from '../../utils/database'
 import { withRestoredChatHistory } from '../../utils/chatContinuity'
 import { MessageList } from './MessageList'
 import { ChatInput } from './ChatInput'
@@ -387,6 +388,8 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
       const pendingMessageId = 'pending-' + crypto.randomUUID()
       const current = () => !turn.cancelled && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId
       let subscribed: string | undefined
+      let releaseWorkspace: (() => void) | undefined
+      let checkpointTimer: ReturnType<typeof setInterval> | undefined
       let releaseUnconsumedSession: (() => void) | undefined
       try {
         const uid = crypto.randomUUID()
@@ -464,6 +467,28 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         if (useAppStore.getState().chatErrors[sid]?.startsWith('Could not load chat history')) {
           releaseUnconsumedSession()
           return
+        }
+        // Only checkpoint after the user prompt is durable. Edits keep their
+        // original branch intact until the native replacement transaction.
+        if (!editId) {
+          let lastParts: unknown
+          let lastContext: number | undefined
+          let writing = false
+          checkpointTimer = setInterval(() => {
+            const live = useAppStore.getState().streamingMessage[sessionId]
+            if (writing || live?.messageID !== pendingMessageId || !live.info ||
+                (!live.parts.length && live.contextUsed === undefined) ||
+                (live.parts === lastParts && live.contextUsed === lastContext)) return
+            writing = true
+            const parts = live.parts
+            const context = live.contextUsed
+            void saveMessage(pendingMessageId, sessionId, 'assistant', parts, {
+              ...live.info, turnStatus: 'interrupted', turnError: 'Recovered partial response. Review tool actions before resuming.',
+              contextUsed: context,
+            }).then(() => { lastParts = parts; lastContext = context }, () => {
+              setError('Could not save an active-turn checkpoint. Copy important output before closing.')
+            }).finally(() => { writing = false })
+          }, 2000)
         }
         const savedHistory = useAppStore.getState().sessionMessages[sid] ?? []
         const priorHistory = editId
@@ -732,37 +757,23 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
           images,
         }
 
+        releaseWorkspace = acquireWorkspace('foreground', [workspaceDir ?? '', ...(activeAgent?.workspaceRoots ?? []).map(root => root.path)], () =>
+          !!pid && (JCode.isSessionStopping(pid) || hasActiveNativeWorkers(useNativeRosters.getState()[pid])))
+        if (!releaseWorkspace) {
+          setError('A scheduled run is using this workspace. Wait for it to finish before submitting another prompt.')
+          return
+        }
         const acpRequestStartedAt = startPerformanceTimer()
         recordPerformance('prompt.acp-request.begin', {
           mode: workspaceMode,
           submitToAcpDispatchMs: elapsedPerformanceMs(submitStartedAt),
         })
-        let result = await JCode.prompt(pid!, freshRuntime ? withRestoredChatHistory(priorHistory, fullEnrichedContent) : enrichedContent, promptOptions)
+        const result = await JCode.prompt(pid!, freshRuntime ? withRestoredChatHistory(priorHistory, fullEnrichedContent) : enrichedContent, promptOptions)
         recordPerformance('prompt.acp-request.completed', { durationMs: elapsedPerformanceMs(acpRequestStartedAt), hadError: Boolean(result.error) })
 
-        // ACP session IDs are process-local. Recover automatically if an old
-        // Cowork session contains an ID from a JCode process that has exited.
+        // Never replay an ambiguously failed prompt. A post-dispatch RPC error
+        // can occur after side effects; the user must review before resuming.
         if (!current()) return
-        if (result.error && /session not found/i.test(result.error)) {
-          try {
-            sentContextByPidRef.current.delete(pid!)
-            const fresh = await JCode.createSession(workspaceDir ?? undefined)
-            if (!current()) { void JCode.deleteSession(fresh.id).catch(() => {}); return }
-            streamUnsubsRef.current.get(pid!)?.()
-            streamUnsubsRef.current.delete(pid!)
-            pid = fresh.id
-            subscribed = pid
-            useAppStore.getState().setSessionPiId(sid, pid)
-            await subscribeStream(pid, sid)
-            if (!current()) return
-            result = await JCode.prompt(pid, withRestoredChatHistory(priorHistory, fullEnrichedContent), promptOptions)
-          } catch (retryError) {
-            result = {
-              text: '',
-              error: retryError instanceof Error ? retryError.message : String(retryError),
-            }
-          }
-        }
         if ((!result.error || result.sessionUsable) && contextPayload) {
           sentContextByPidRef.current.set(pid!, contextPayload)
         } else if (result.error && !result.sessionUsable) {
@@ -787,7 +798,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
             if (pid && !result.cancellationRequested) void JCode.deleteSession(pid).catch(() => {})
           }
           setError(result.error)
-          if (!editId && (result.tokens || useAppStore.getState().streamingMessage[sid]?.contextUsed !== undefined || useAppStore.getState().streamingMessage[sid]?.parts.length)) finishStreaming(sid, result.tokens)
+          if (!editId && (result.tokens || useAppStore.getState().streamingMessage[sid]?.contextUsed !== undefined || useAppStore.getState().streamingMessage[sid]?.parts.length)) finishStreaming(sid, result.tokens, result.error)
           usePetStore.getState().onError()
           if (getVoiceConversation().active) {
             setVoiceConversation(false, 'error', result.error)
@@ -821,7 +832,7 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         }
 
         const completedMessage: KiloMessage = {
-          info: { id: msgID, sessionID: sid, tokens: result.tokens, contextUsed: sm?.contextUsed, role: 'assistant', time: { created: Date.now() } },
+          info: { id: msgID, sessionID: sid, tokens: result.tokens, contextUsed: sm?.contextUsed, role: 'assistant', turnStatus: 'completed', time: { created: sm?.info?.time.created ?? Date.now(), completed: Date.now() } },
           parts: accumulatedParts,
         }
 
@@ -834,8 +845,15 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
         useAppStore.getState().incrementFileTreeVersion()
         usePetStore.getState().onResponded()
       } catch (reason) {
-        if (!turn.cancelled) setError(reason instanceof Error ? reason.message : String(reason))
+        if (!turn.cancelled) {
+          const message = reason instanceof Error ? reason.message : String(reason)
+          setError(message)
+          const live = useAppStore.getState().streamingMessage[sessionId]
+          if (!editId && live?.messageID === pendingMessageId && live.parts.length) finishStreaming(sessionId, undefined, message)
+        }
       } finally {
+        releaseWorkspace?.()
+        if (checkpointTimer !== undefined) clearInterval(checkpointTimer)
         releaseUnconsumedSession?.()
         // Failed edits must not keep a runtime containing an uncommitted branch.
         if (turn.editing && useAppStore.getState().streamingMessage[sessionId]?.messageID === pendingMessageId) {
@@ -900,7 +918,16 @@ export function ChatView({ embedded = false, workspaceMode = 'cowork', initialPr
     if (activeSessionId) flushPendingText(activeSessionId)
     if (activeJCodeSessionId) {
       useAppStore.getState().setSessionPiId(activeSessionId!, undefined)
-      void JCode.stopSession(activeJCodeSessionId).catch(console.warn)
+      const stoppingId = activeSessionId!
+      useAppStore.getState().setChatError(stoppingId, 'Cancellation requested. Waiting for native acknowledgment.')
+      void JCode.stopSession(activeJCodeSessionId).then(acknowledged => {
+        const store = useAppStore.getState()
+        if (!store.streamingMessage[stoppingId] && store.chatErrors[stoppingId]?.startsWith('Cancellation requested')) {
+          store.setChatError(stoppingId, acknowledged
+            ? 'JCode acknowledged cancellation and the local session closed. Review external actions before retrying.'
+            : 'Local session closed without native cancellation acknowledgment. External work may still be active.')
+        }
+      }).catch(() => useAppStore.getState().setChatError(stoppingId, 'Could not confirm local session closure. Review running work before retrying.'))
       streamUnsubsRef.current.get(activeJCodeSessionId)?.()
       streamUnsubsRef.current.delete(activeJCodeSessionId)
     }

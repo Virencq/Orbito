@@ -88,23 +88,23 @@ export async function importBackup(file: File, password: string, selected: typeo
       if (!item) continue
       const old = read(name)
       if (name === 'cowork-scheduled-tasks-v1') {
-        writes.set(
-          name,
-          JSON.stringify(
-            merge(
-              old ?? [],
-              item.map((t: object) => ({
-                ...t,
-                enabled: false,
-                lastStatus: 'cancelled',
-                pendingToolApproval: undefined,
-                nextRunAt: null,
-              })),
-            ),
-          ),
-        )
+        const previous = Array.isArray(old) ? { tasks: old, outputs: read('cowork-scheduled-task-outputs-v1') ?? {} } : old ?? { tasks: [], outputs: {} }
+        const incoming = Array.isArray(item) ? { tasks: item, outputs: data['cowork-scheduled-task-outputs-v1'] ?? {} } : item
+        writes.set(name, JSON.stringify({
+          tasks: merge(previous.tasks, (incoming.tasks ?? []).map((t: object) => ({
+            ...t, enabled: false, lastStatus: 'cancelled', pendingToolApproval: undefined, nextRunAt: null,
+          }))),
+          outputs: { ...incoming.outputs, ...previous.outputs },
+        }))
       } else if (name === 'cowork-scheduled-task-outputs-v1') {
-        writes.set(name, JSON.stringify({ ...item, ...old }))
+        // Legacy backups can contain only the outputs key.
+        if (!data['cowork-scheduled-tasks-v1']) {
+          const snapshot = read('cowork-scheduled-tasks-v1')
+          writes.set('cowork-scheduled-tasks-v1', JSON.stringify({
+            tasks: Array.isArray(snapshot) ? snapshot : snapshot?.tasks ?? [],
+            outputs: { ...item, ...(Array.isArray(snapshot) ? old : snapshot?.outputs) },
+          }))
+        }
       } else {
         const state = old?.state ?? {}
         for (const field of ['agents', 'notes', 'codeProjects', 'projects', 'artifacts']) {
