@@ -179,6 +179,41 @@ describe('JCode prompt event lifecycle', () => {
     expect(prompts[2]).toContain('Role A')
   })
 
+  it('sends MCP guidance once per live session and delimits changed system prompts', async () => {
+    let handler: ((event: any) => void) | undefined
+    let reqId = 1
+    listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {
+      handler = callback
+      return unlistenMock
+    })
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'jcode_read_global_instructions') return { path: '.jcode/AGENTS.md', content: '' }
+      if (command !== 'jcode_prompt') return undefined
+      const id = reqId++
+      queueMicrotask(() => handler?.({
+        payload: { sessionId: 'mcp-dedupe', event: { id, result: { stopReason: 'end_turn' } } },
+      }))
+      return id
+    })
+
+    const { prompt, deleteSession } = await import('../src/utils/jcodeClient')
+    await prompt('mcp-dedupe', 'list mcp tools', { systemPrompt: 'Role A' })
+    await prompt('mcp-dedupe', 'check mcp server again', { systemPrompt: 'Role A' })
+    await prompt('mcp-dedupe', 'check mcp tools now', { systemPrompt: 'Role B' })
+    await deleteSession('mcp-dedupe')
+    await prompt('mcp-dedupe', 'list mcp tools', { systemPrompt: 'Role B' })
+
+    const prompts = invokeMock.mock.calls
+      .filter(([command]) => command === 'jcode_prompt')
+      .map(([, args]) => args.prompt as string)
+    expect(prompts[0]).toContain('JCode native MCP management')
+    expect(prompts[1]).toBe('check mcp server again')
+    expect(prompts[2]).not.toContain('JCode native MCP management')
+    expect(prompts[2]).toContain('Role B')
+    expect(prompts[2]).toContain('CURRENT USER REQUEST:\ncheck mcp tools now')
+    expect(prompts[3]).toContain('JCode native MCP management')
+  })
+
   it('resolves with an error when the ACP session closes before completion', async () => {
     let handler: ((event: any) => void) | undefined
     listenMock.mockImplementation(async (_name: string, callback: (event: any) => void) => {

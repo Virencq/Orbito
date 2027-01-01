@@ -467,14 +467,20 @@ pub fn jcode_permission_response(
     request_id: String,
     approve: bool,
 ) -> Result<(), String> {
-    let sessions = state.0.lock().map_err(|e| e.to_string())?;
-    let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
     if request_id.is_empty() {
         return Err("Invalid ACP permission request id: empty.".to_string());
     }
+    let (stdin, permission_requests) = {
+        let sessions = state.0.lock().map_err(|e| e.to_string())?;
+        let session = sessions.get(&session_id).ok_or_else(|| format!("JCode session not found: {session_id}"))?;
+        (session.stdin.clone(), session.permission_requests.clone())
+    };
 
-    let (raw_id, request) = session.permission_requests.lock().map_err(|e| e.to_string())?.get(&request_id).cloned()
-        .ok_or_else(|| format!("ACP permission request not found: {request_id}"))?;
+    let (raw_id, request) = {
+        let requests = permission_requests.lock().map_err(|e| e.to_string())?;
+        requests.get(&request_id).cloned()
+            .ok_or_else(|| format!("ACP permission request not found: {request_id}"))?
+    };
     let options = request.get("params")
         .and_then(|v| v.get("options"))
         .and_then(Value::as_array)
@@ -503,9 +509,8 @@ pub fn jcode_permission_response(
         json!({"outcome":{"outcome":"cancelled"}})
     };
 
-    send_rpc_result(&session.stdin, &raw_id, result)?;
-    {
-        let mut requests = session.permission_requests.lock().map_err(|e| e.to_string())?;
+    send_rpc_result(&stdin, &raw_id, result)?;
+    if let Ok(mut requests) = permission_requests.lock() {
         requests.remove(&request_id);
     }
     Ok(())
@@ -549,12 +554,12 @@ pub async fn jcode_close_session(state: State<'_, JCodeState>, session_id: Strin
 
 /// Close all child ACP processes when the desktop application exits.
 pub fn shutdown_all(state: &JCodeState) {
-    let sessions = match state.0.lock() {
-        Ok(mut sessions) => std::mem::take(&mut *sessions),
+    let mut sessions: Vec<SessionProcess> = match state.0.lock() {
+        Ok(mut sessions) => std::mem::take(&mut *sessions).into_values().collect(),
         Err(_) => return,
     };
 
-    for (_, mut session) in sessions {
+    for session in &mut sessions {
         let request_id = session.next_request_id.fetch_add(1, Ordering::Relaxed);
         let _ = send_rpc(
             &session.stdin,
@@ -563,6 +568,8 @@ pub fn shutdown_all(state: &JCodeState) {
             json!({"sessionId": session.session_id}),
         );
         let _ = session.child.kill();
+    }
+    for session in &mut sessions {
         let _ = session.child.wait();
     }
 }

@@ -102,33 +102,36 @@ export interface StreamHandlers {
   onSubagent?: (update: { sessionId: string; title?: string | null; description?: string | null; state?: { state?: string; stopReason?: string } }) => void;
 }
 
+let nextFallbackToolId = 0
+
 function extractText(value: any): string {
   if (value == null) return ''
-
   if (typeof value === 'string') return value
 
-  // ACP agent_message_chunk uses:
-  // { sessionUpdate: 'agent_message_chunk',
-  //   content: { type: 'text', text: '...' } }
-  const direct = [
-    value?.text,
-    value?.delta?.text,
-    value?.delta?.content,
-    value?.content?.text,
-    value?.content?.delta?.text,
-    value?.content?.delta?.content,
-    value?.textDelta,
-  ].find((v) => typeof v === 'string' && v.length > 0)
-  if (direct) return direct
-
-  if (Array.isArray(value?.content)) {
-    return value.content.map((item: any) => extractText(item)).filter(Boolean).join('')
+  // Hot path for ACP agent_message_chunk: avoid allocating a probe array per token.
+  const content = value.content
+  if (content && typeof content === 'object' && !Array.isArray(content)) {
+    if (typeof content.text === 'string' && content.text.length > 0) return content.text
+    const contentDelta = content.delta
+    if (contentDelta) {
+      if (typeof contentDelta.text === 'string' && contentDelta.text.length > 0) return contentDelta.text
+      if (typeof contentDelta.content === 'string' && contentDelta.content.length > 0) return contentDelta.content
+    }
   }
-
-  if (Array.isArray(value?.delta)) {
-    return value.delta.map((item: any) => extractText(item)).filter(Boolean).join('')
+  if (typeof value.text === 'string' && value.text.length > 0) return value.text
+  const delta = value.delta
+  if (delta && typeof delta === 'object' && !Array.isArray(delta)) {
+    if (typeof delta.text === 'string' && delta.text.length > 0) return delta.text
+    if (typeof delta.content === 'string' && delta.content.length > 0) return delta.content
   }
+  if (typeof value.textDelta === 'string' && value.textDelta.length > 0) return value.textDelta
 
+  if (Array.isArray(content)) {
+    return content.map((item: any) => extractText(item)).filter(Boolean).join('')
+  }
+  if (Array.isArray(delta)) {
+    return delta.map((item: any) => extractText(item)).filter(Boolean).join('')
+  }
   return ''
 }
 
@@ -158,7 +161,7 @@ function extractUpdate(root: string, event: any, handlers: StreamHandlers) {
       const text = extractText(update);
       if (text) handlers.onText?.('jcode-text', text);
     } else if (kind === 'tool_call') {
-      const id = update.toolCallId || update.id || 'tool-' + Date.now();
+      const id = update.toolCallId || update.id || 'tool-' + (++nextFallbackToolId);
       const name = update.title || update.name || update.toolName || 'tool';
       const args = update.rawInput || update.arguments || update.args || {};
       const path = readTarget(args, update.locations)
@@ -416,7 +419,7 @@ function duplicateProjectContext(text: string) {
   return 'For duplicate project cards in Orbito, direct the user to Projects → Merge duplicates to review the originals and merge selected imports. Do not search or modify filesystem folders or MCP servers for app records. If the target is unclear, clarify before using tools.'
 }
 
-const sentSessionContext = new Map<string, { globalInstructions?: string; systemPrompt?: string; executionMode?: string }>()
+const sentSessionContext = new Map<string, { globalInstructions?: string; systemPrompt?: string; executionMode?: string; mcpHintSent?: boolean }>()
 
 export async function prompt(sessionId: string, text: string, options: JCodePromptOptions = {}): Promise<JCodePromptResult> {
   // Centralize global instruction injection so every JCode prompt path uses the
@@ -443,6 +446,8 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
   const includeGlobal = Boolean(globalInstructions) && previous?.globalInstructions !== globalInstructions
   const includeSystem = Boolean(systemPrompt) && previous?.systemPrompt !== systemPrompt
   const includeExecution = Boolean(executionMode) && previous?.executionMode !== executionMode
+  const matchesMcpHint = /\bmcp\b/i.test(text) && /\b(?:discover|tools?|connect|reload|register|import|server)\b/i.test(text)
+  const includeMcpHint = matchesMcpHint && !previous?.mcpHintSent
 
   const projectContext = duplicateProjectContext(text)
   const promptSections = [
@@ -451,10 +456,11 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
       : '',
     includeSystem ? systemPrompt : '',
     projectContext,
-    /\bmcp\b/i.test(text) && /\b(?:discover|tools?|connect|reload|register|import|server)\b/i.test(text)
-      ? 'For MCP use JCode native MCP management: list configured servers, search tools and call using the native MCP tool. Reload native MCP configuration if it changed, and distinguish a configured server from verified tool discovery. For persistent imports from Claude Desktop use Orbito MCP Settings or the explicit chat command "Import NAME MCP from Claude Desktop". Do not edit credential files or claim registration without verification.' : '',
+    includeMcpHint
+      ? 'For MCP use JCode native MCP management: list configured servers, search tools and call using the native MCP tool. Reload native MCP configuration if it changed, and distinguish a configured server from verified tool discovery. For persistent imports from Claude Desktop use Orbito MCP Settings or the explicit chat command "Import NAME MCP from Claude Desktop". Do not edit credential files or claim registration without verification.'
+      : '',
     includeExecution ? projectDelegation(options.executionMode!) : '',
-    includeGlobal ? 'CURRENT USER REQUEST:\n' + text : text,
+    (includeGlobal || includeSystem) ? 'CURRENT USER REQUEST:\n' + text : text,
   ].filter(Boolean)
   const finalPrompt = promptSections.join('\n\n')
   recordPerformance('prompt.final-prompt.assembled', {
@@ -462,12 +468,17 @@ export async function prompt(sessionId: string, text: string, options: JCodeProm
     globalInstructionChars: includeGlobal ? globalInstructions.length : 0,
     systemPromptChars: includeSystem ? systemPrompt.length : 0,
     userAndContextChars: text.length,
-    dedupedSessionContext: Boolean(previous) && (!includeGlobal || !includeSystem || !includeExecution),
+    dedupedSessionContext: Boolean(previous) && (!includeGlobal || !includeSystem || !includeExecution || (matchesMcpHint && !includeMcpHint)),
   })
 
   const result = await dispatchPrompt(sessionId, finalPrompt, options)
   if ((!result.error || result.sessionUsable) && !closingSessions.has(sessionId)) {
-    sentSessionContext.set(sessionId, { globalInstructions, systemPrompt, executionMode })
+    sentSessionContext.set(sessionId, {
+      globalInstructions,
+      systemPrompt,
+      executionMode,
+      mcpHintSent: Boolean(previous?.mcpHintSent || includeMcpHint),
+    })
   } else if (result.error) {
     sentSessionContext.delete(sessionId)
   }
@@ -500,6 +511,7 @@ function ensureCompletionRouter(): Promise<() => void> {
           reportNativeNotice(root, update)
         } else if (rpc?.method === 'session/closed') {
           sentSessionContext.delete(root)
+          sessionMcpRevisions.delete(root)
           markNativeRosterClosed(root, typeof rpc.params?.reason === 'string' ? rpc.params.reason : undefined)
         }
       }
