@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { saveGlobalInstructions } from '../../utils/jcodeClient'
 import { RefreshCw, Save } from 'lucide-react'
 import { ScrollShadow } from '@heroui/react'
+import { ProjectFolderAccessSettings } from './ProjectFolderAccessSettings'
 
 export function GlobalInstructionsSettings() {
   const [content, setContent] = useState('')
@@ -67,6 +68,7 @@ export function GlobalInstructionsSettings() {
             <button onClick={() => void save()} disabled={loading || saving} className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-[12px] font-semibold text-accent-foreground hover:bg-accent-light disabled:opacity-50"><Save size={14}/>{saving ? 'Saving…' : 'Save instructions'}</button>
           </div>
         </section>
+        <ProjectFolderAccessSettings />
       </div>
     </ScrollShadow>
   )

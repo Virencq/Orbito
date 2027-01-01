@@ -4,6 +4,7 @@ mod operations;
 mod claude_import;
 mod agent_profiles;
 mod commands;
+mod project_folder_grants;
 mod credential_store;
 mod jcode_acp;
 mod jcode_model_settings;
@@ -248,6 +249,8 @@ pub fn run() {
             commands::list_directory,
             commands::read_text_file,
             commands::read_project_instruction_files,
+            project_folder_grants::list_project_folder_grants,
+            project_folder_grants::forget_project_folder_grant,
             commands::write_text_file,
             commands::read_file_base64,
             commands::scan_skill_files,
@@ -272,6 +275,7 @@ pub fn run() {
             voice_api::voice_api_transcribe,
         ])
         .setup(|app| {
+            app.manage(project_folder_grants::ProjectFolderGrants::load(app.handle()));
             restore_window_state(&app.handle());
             setup_tray(app).map_err(|e| std::io::Error::other(e.to_string()))?;
             operations::start_clock(app.handle().clone());

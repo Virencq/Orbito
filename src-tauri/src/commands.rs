@@ -56,21 +56,26 @@ fn ordinary_windows_alias(target: &std::path::Path) -> Option<std::path::PathBuf
 
 fn scope_allows(app: &tauri::AppHandle, target: &std::path::Path) -> bool {
     use tauri_plugin_fs::FsExt;
+    use tauri::Manager;
     let scope = app.fs_scope();
     if scope.is_forbidden(target) { return false; }
     if scope.is_allowed(target) { return true; }
     #[cfg(windows)]
     if let Some(alias) = ordinary_windows_alias(target) {
-        return !scope.is_forbidden(&alias) && scope.is_allowed(&alias);
+        if scope.is_forbidden(&alias) { return false; }
+        if scope.is_allowed(&alias) { return true; }
     }
-    false
+    app.try_state::<crate::project_folder_grants::ProjectFolderGrants>()
+        .is_some_and(|grants| grants.allows(target))
 }
 
-// Dialog selections are granted by the native fs plugin. Restored projects
-// and dropped files require a native decision, never a WebView-supplied root.
+// Dialog selections are granted by the native fs plugin. A previously
+// remembered canonical folder is valid across restarts. New folder grants
+// require a native decision, never a WebView-supplied root.
 fn scoped_path(app: &tauri::AppHandle, path: &str, write: bool) -> Result<std::path::PathBuf, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
     use tauri_plugin_fs::FsExt;
+    use tauri::Manager;
     static PROMPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let requested = std::path::Path::new(path);
     if !requested.is_absolute() || path.chars().any(char::is_control) {
@@ -98,13 +103,19 @@ fn scoped_path(app: &tauri::AppHandle, path: &str, write: bool) -> Result<std::p
     let dialog_path = ordinary_windows_alias(&target).unwrap_or_else(|| target.clone());
     #[cfg(not(windows))]
     let dialog_path = target.clone();
-    if !app.dialog().message(format!("Allow Orbito to {action}?\n{}", dialog_path.display()))
+    let note = if directory { "\nThis folder approval is remembered across restarts. You can forget it in Settings > Instructions." } else { "" };
+    if !app.dialog().message(format!("Allow Orbito to {action}?\n{}{note}", dialog_path.display()))
         .title("Project file access").buttons(MessageDialogButtons::OkCancel).blocking_show() {
         return Err("File access declined".into());
     }
     if write { return Ok(target); }
-    if directory { scope.allow_directory(&target, true) } else { scope.allow_file(&target) }
-        .map_err(|e| e.to_string())?;
+    if directory {
+        // Only native confirmation reaches this branch. Do not also grant a
+        // non-revocable session scope; forgetting the saved approval must work.
+        app.state::<crate::project_folder_grants::ProjectFolderGrants>().remember(&target)?;
+    } else {
+        scope.allow_file(&target).map_err(|e| e.to_string())?;
+    }
     if !scope_allows(app, &target) { return Err("File outside allowed scope".into()); }
     Ok(target)
 }
@@ -204,7 +215,7 @@ fn project_instruction_paths(root: &std::path::Path) -> Vec<(&'static str, std::
 }
 
 /// Authorize the project once, then read its optional instruction files in a
-/// single IPC call. Restored folders still require explicit native approval;
+/// single IPC call. New or forgotten folders require explicit native approval;
 /// a supplied path alone never grants access. No per-file permission prompts.
 #[tauri::command]
 pub async fn read_project_instruction_files(app: tauri::AppHandle, directory: String) -> Result<Vec<ProjectInstructionFile>, String> {
